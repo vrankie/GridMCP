@@ -6,7 +6,9 @@ param(
     [string] $OutPath = (Join-Path $PSScriptRoot '../dist'),
     # Also copy the build into %APPDATA%\SpaceEngineers\Mods\<Name>, ready for the in-game Publish button.
     # Run that from your own shell: folders written under %APPDATA% by sandboxed tools may not be visible to the game.
-    [switch] $Install
+    [switch] $Install,
+    # With -Install: allow the game to be open at its main menu (no world loaded), where Publish is found.
+    [switch] $AtMainMenu
 )
 
 # Assembles the Steam Workshop / mod.io upload folder for the mod:
@@ -66,8 +68,8 @@ $files | Sort-Object FullName | ForEach-Object {
 }
 
 if ($Install) {
-    if (Get-Process -Name 'SpaceEngineers' -ErrorAction SilentlyContinue) {
-        throw 'Space Engineers is running. Close the game first, then run this script again.'
+    if (-not $AtMainMenu -and (Get-Process -Name 'SpaceEngineers' -ErrorAction SilentlyContinue)) {
+        throw 'Space Engineers is running. Close the game, or leave the world for the main menu and use -AtMainMenu.'
     }
     $local = Join-Path $env:APPDATA "SpaceEngineers/Mods/$Name"
     New-Item -ItemType Directory -Force -Path $local | Out-Null
