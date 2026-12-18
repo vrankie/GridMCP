@@ -8,7 +8,7 @@ GridMCP is published from the game, as a local mod in `%APPDATA%\SpaceEngineers\
 | --- | --- |
 | `thumb.jpg` | Workshop and mod.io preview, 1280 × 720, under 1 MB. Made with `tools/blender/make_thumbnail.py`. |
 | `description.bbcode` | Workshop description in Steam BBCode. Paste it on the Workshop page after the first publish. |
-| `modinfo.sbmi` | Not present until the first publish. Copy it here afterwards (see below). |
+| `modinfo.sbmi` | Backup of the Workshop IDs: Steam item [3858456865](https://steamcommunity.com/sharedfiles/filedetails/?id=3858456865). |
 
 ## Before publishing
 
@@ -38,7 +38,7 @@ GridMCP is published from the game, as a local mod in `%APPDATA%\SpaceEngineers\
 
 ## After the first publish
 
-The game writes `modinfo.sbmi` into `%APPDATA%\SpaceEngineers\Mods\GridMCP`. It holds the Workshop IDs and is required to update the same item; without it, **Publish** creates a new item. Copy it into this folder and commit it. `Build-WorkshopMod.ps1 -Install` restores it from here when the local copy is missing.
+The game writes `modinfo.sbmi` into `%APPDATA%\SpaceEngineers\Mods\GridMCP`. It holds the Workshop IDs and is required to update the same item; without it, **Publish** creates a new item. The backup in this folder follows the wiki's template for [manually creating the modinfo.sbmi](https://spaceengineers.wiki.gg/wiki/Modding/Tutorials/Creating_And_Uploading_Mods): it keeps only the Workshop IDs and leaves out the game's `SteamIDOwner`, so the public repository does not expose the owner's Steam ID. `Build-WorkshopMod.ps1 -Install` restores it from here when the local copy is missing. If you also publish to mod.io, add a second `<WorkshopId>` with `<ServiceName>mod.io</ServiceName>`.
 
 ## Policy notes
 

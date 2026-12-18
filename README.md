@@ -31,7 +31,7 @@ python -B tools/test_wire.py
 
 ## Publish on the Steam Workshop
 
-The mod is published from the game as the local mod **GridMCP**. Build and check the upload folder with `./tools/Build-WorkshopMod.ps1`. Players get the adapter from the GitHub release, packed with `./tools/Build-AdapterRelease.ps1 -Version <vX.Y.Z>`; see the [publishing checklist](workshop/PUBLISHING.md) for the thumbnail, description, tags and `modinfo.sbmi`.
+GridMCP is on the [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3858456865). It is published from the game as the local mod **GridMCP**. Build and check the upload folder with `./tools/Build-WorkshopMod.ps1`. Players get the adapter from the GitHub release, packed with `./tools/Build-AdapterRelease.ps1 -Version <vX.Y.Z>`; see the [publishing checklist](workshop/PUBLISHING.md) for the thumbnail, description, tags and `modinfo.sbmi`.
 
 ## Documentation
 
