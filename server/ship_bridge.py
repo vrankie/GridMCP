@@ -13,7 +13,7 @@ from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
-from ship_tools import ENTITY, TOOLS, InvalidArguments, validate_value
+from ship_tools import ENTITY, EXPERIMENTAL_TOOLS, TOOLS, InvalidArguments, validate_value
 
 
 VERSION = "3"
@@ -303,8 +303,10 @@ class PendingRequest:
 
 
 class Bridge:
-    def __init__(self, config=None):
+    def __init__(self, config=None, experimental=False):
         self.config = config
+        # Only validation scripts enable experimental tools; serve.py never does.
+        self.tools = {**TOOLS, **EXPERIMENTAL_TOOLS} if experimental else TOOLS
         self.client = uuid.uuid4().hex
         self._stop = threading.Event()
         self._lock = threading.Lock()
@@ -414,7 +416,7 @@ class Bridge:
             return state
 
     def call(self, action, arguments):
-        tool = TOOLS.get(action)
+        tool = self.tools.get(action)
         if tool is None:
             raise BridgeError("unsupported_action", "This operation is unavailable in this adapter.")
         state = self._active()

@@ -428,21 +428,20 @@ namespace SEShipMcp
             return (MyFixedPoint)((decimal)(low * unit) / scale);
         }
 
+        // Items can only travel between grids through the logical group (connectors, rotors, hinges, pistons).
+        // Landing gear and power links share no conveyors, so they do not block a ship-only route.
         private void VerifyIsolatedNetwork(ShipScope scope)
         {
             var group = new List<IMyCubeGrid>();
             foreach (var grid in scope.Grids)
             {
-                foreach (var link in new[] { GridLinkTypeEnum.Physical, GridLinkTypeEnum.Electrical, GridLinkTypeEnum.Logical })
-                {
-                    group.Clear();
-                    var info = grid.GetGridGroup(link);
-                    if (info != null)
-                        info.GetGrids(group);
-                    foreach (var related in group)
-                        if (!scope.Grids.Contains(related))
-                            throw Error("shared_network", "A grid outside the approved selection may share ship resources.");
-                }
+                group.Clear();
+                var info = grid.GetGridGroup(GridLinkTypeEnum.Logical);
+                if (info != null)
+                    info.GetGrids(group);
+                foreach (var related in group)
+                    if (!scope.Grids.Contains(related))
+                        throw Error("shared_network", "A grid outside the approved selection may share the conveyor network.");
             }
 
             // Read connectors from the grids themselves: the block index can lag behind recent changes.

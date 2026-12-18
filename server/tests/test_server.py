@@ -211,6 +211,12 @@ class GameFixture:
             self.queue.append((args["component"].text, count))
             data = {"command_id": command_id, "status": "accepted", "requested_units": count}
             self.commands[command_id] = data
+        elif action == "transfer_items":
+            amount = args["amount"].text
+            data = {"command_id": command_id, "status": "completed", "requested_amount": amount,
+                    "attempted_amount": amount, "source_decrease": amount, "destination_increase": amount,
+                    "unit": args["unit"].text, "observed_moved": amount}
+            self.commands[command_id] = data
         elif action == "get_command_status":
             observed = args["command_id"].text
             data = self.commands.get(observed, {"command_id": observed, "status": "unknown"})
@@ -661,6 +667,22 @@ class FileTransportTests(unittest.TestCase):
                 bridge.call("transfer_items", {})
             self.assertEqual(error.exception.payload["code"], "unsupported_action")
             self.assertEqual(len(game.requests), 1)
+
+    def test_experimental_cargo_tool_is_only_for_validation_scripts(self):
+        with GameFixture(self.path) as game:
+            bridge = Bridge(Configuration(self.path), experimental=True)
+            self.addCleanup(bridge.close)
+            self.connect_and_select(bridge)
+            self.assertNotIn("transfer_items", Server(bridge).tools)
+            revision = bridge.call("get_ship_status", {})["selection_revision"]
+            arguments = bridge.tools["transfer_items"].validate({
+                "source_block_id": "21", "destination_block_id": "22", "item_type": "MyObjectBuilder_Ore/Iron",
+                "stack_id": "7", "amount": "12.5", "unit": "kg", "selection_revision": revision,
+            })
+            moved = bridge.call("transfer_items", arguments)
+            self.assertEqual(moved["status"], "completed")
+            args = {arg.get("name"): arg for arg in game.requests[-1]}
+            self.assertEqual((args["amount"].text, args["source_inventory_index"].text), ("12.5", "0"))
 
     @unittest.skipUnless(os.environ.get("SESHIP_TRANSPORT_BENCHMARK") == "1", "opt-in fixture benchmark")
     def test_thousand_file_round_trips(self):

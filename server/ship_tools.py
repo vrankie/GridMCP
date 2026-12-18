@@ -202,3 +202,24 @@ TOOLS = {
         ("assembler_id", "component", "quantity", "selection_revision"), mutates_ship=True,
     ),
 }
+
+# Not offered to MCP clients. Cargo transfers stay off until the Survival validation in docs/lokale-test.md has
+# passed; only a validation script that builds Bridge(..., experimental=True) can call these.
+EXPERIMENTAL_TOOLS = {
+    "transfer_items": Tool(
+        "Move an exact amount (or, with up_to, at most that amount) of one inventory stack to another inventory "
+        "through the conveyor system, using the stack ID, item type and unit from list_inventory. Returns the "
+        "requested, attempted and observed amounts.",
+        {
+            "source_block_id": ENTITY, "source_inventory_index": INDEX,
+            "destination_block_id": ENTITY, "destination_inventory_index": INDEX,
+            "item_type": {"type": "string", "pattern": r"^MyObjectBuilder_[A-Za-z0-9_]{1,64}/[A-Za-z0-9_.-]{1,96}$"},
+            "stack_id": {"type": "string", "pattern": r"^[0-9]{1,10}$"},
+            "amount": {"type": "string", "pattern": r"^[0-9]{1,10}(\.[0-9]{1,6})?$"},
+            "unit": {"type": "string", "enum": ["kg", "items"]},
+            "up_to": BOOL, "selection_revision": REVISION,
+        },
+        ("source_block_id", "destination_block_id", "item_type", "stack_id", "amount", "unit", "selection_revision"),
+        mutates_ship=True,
+    ),
+}

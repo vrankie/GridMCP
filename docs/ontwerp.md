@@ -35,7 +35,7 @@ On a split, the interface anchors the remaining candidate. On a merge or other m
 | Configure and operate equipment | Set any terminal property or apply any terminal action of an accessible block, as the terminal offers it | Changes the terminal does not offer, such as ownership, integrity, inventory contents or block definitions |
 | Run scripts | Write, compile and run C# in-game scripts in an accessible programmable block, and set its custom data | Running scripts when the world disables them, or bypassing the game's script whitelist and instruction limits |
 | Produce components | Append an approved recipe to an accessible, compatible assembler in assembly mode | Grant output, supply missing inputs, change production speed, clear existing work or force completion |
-| Move cargo | Request a transfer of an existing stack between two permitted ship inventories using the game's conveyor checks | Set totals, add or delete items, ignore capacity, bypass filters or reach a docked inventory |
+| Move cargo | Request a transfer of an existing stack between two permitted ship inventories using the game's conveyor checks | Set totals, add or delete items, ignore capacity, bypass filters or reach an inventory outside the selection |
 | Navigate, if supported | Submit a requested GPS destination to installed native AI blocks | Direct flight control, inventing missing equipment, taking over existing tasks or using a custom controller as fallback |
 
 ### Production
@@ -44,7 +44,7 @@ Resolve the requested item and quantity to an allowed production blueprint and r
 
 ### Cargo
 
-Specify both block IDs, inventory indices, item type, stack identity, amount and unit. Use exact quantities compatible with the item. Re-read the stack before dispatch. Check ship membership, ownership, connectivity, item-specific transfer eligibility and destination fit with [IMyInventory](https://keensoftwarehouse.github.io/SpaceEngineersModAPI/api/VRage.Game.ModAPI.Ingame.IMyInventory.html). Use the normal in-game transfer path with conveyor checks enabled. Verify sorter direction, port size, power and capacity in Survival. Disable the capability if any of these restrictions can be bypassed.
+Specify both block IDs, inventory indices, item type, stack identity, amount and unit. Use exact quantities compatible with the item. Re-read the stack before dispatch. Check ship membership, ownership, connectivity, item-specific transfer eligibility and destination fit with [IMyInventory](https://keensoftwarehouse.github.io/SpaceEngineersModAPI/api/VRage.Game.ModAPI.Ingame.IMyInventory.html). Use the normal in-game transfer path with conveyor checks enabled. Both inventories must be in the selection, which includes connector-docked grids. Refuse when the conveyor network can reach a grid outside the selection; only the logical group (connectors, rotors, hinges and pistons) can carry items, so landing gear and power links do not block a transfer. Verify sorter direction, port size, power and capacity in Survival. Disable the capability if any of these restrictions can be bypassed.
 
 Read both inventories afterward. Report requested, attempted and observed amounts separately. For an exact request, refuse a known shortfall before dispatch. For an explicit “up to” request, transfer no more than both inventories permit. If concurrent activity prevents attribution, return unknown and leave the attempt recorded.
 

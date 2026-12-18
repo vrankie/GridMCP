@@ -57,6 +57,63 @@ Record the game version, active mods, world settings, scenario, expected and act
 
 An unrecognized block retains the inspection fields supported by its interfaces. Verified runtime coverage can be narrower than the compilation and definition checks.
 
+## Cargo validation
+
+Cargo transfers stay off in the repository and the Workshop build (`CargoTransfersValidated = false` in `ShipOperations.cs`), and the adapter keeps `transfer_items` out of the MCP tool list. Validate them in a separate **Survival** world before switching them on.
+
+### Test world
+
+On one ship or station with a Ship Companion Interface switched On, build and name these containers exactly:
+
+| Name | Setup |
+| --- | --- |
+| `GridMCP Cargo A` | Source, conveyor-connected to B. Put at least 2 of one item in it, and a Large Steel Tube stack for the port-size case. |
+| `GridMCP Cargo B` | Destination with free space, conveyor-connected to A. |
+| `GridMCP Cargo Isolated` | A container with no conveyor connection to A. |
+| `GridMCP Cargo Docked` | Optional: a container on a second ship you own, docked through a locked connector. |
+| `GridMCP Cargo Small` | Optional: a container reached from A only through small conveyor tubes or ports. |
+
+### Run
+
+1. Close the game (or go to the main menu) and install the test mod with cargo switched on, in this copy only:
+
+   ```powershell
+   ./tools/Install-LocalTestMod.ps1 -EnableCargo
+   ```
+
+2. Load the Survival world, point a config at `%APPDATA%\SpaceEngineers\Storage\SEShipMcpDev_SEShipMcp` and run:
+
+   ```powershell
+   python -B tools/test_cargo.py --config <local-config.json> --interface <interface-id>
+   ```
+
+   The script runs an exact transfer A → B and back, an exact amount above the stack (refused), an "up to" amount above the stack (moves at most the stack, then back), a wrong unit (refused), a container without a conveyor route (refused), a connector-docked container and a large item through small conveyors (refused). It prints PASS, FAIL or SKIP per case and restores what it moved.
+3. Check by hand, with the same script or single calls, and write down the result:
+   - a conveyor sorter in the route set to block the item, and one set to the wrong direction;
+   - the ship without power (batteries off, no reactor);
+   - a destination that is full, and one with room for only part of the stack (`up_to`);
+   - the player moving items in the same inventory while a transfer runs;
+   - the ship parked with landing gear on a station: the transfer should still work.
+4. Reinstall the test mod without `-EnableCargo` when done.
+
+### Results so far
+
+In Survival on 2026-12-19, with cargo switched on in the test copy only (station *Large Grid 8545* in *Red Ship v2*):
+
+| Case | Powered | Without power |
+| --- | --- | --- |
+| Exact transfer A → B (1 kg iron ingots), then back | completed: source −1, destination +1 | refused: `conveyor_unavailable` |
+| Exact amount above the stack | refused: `insufficient_stock` | refused: `conveyor_unavailable` |
+| "Up to" above the stack | completed: moved the whole 93.000007 kg stack, not more, then back | refused: `conveyor_unavailable`, nothing moved |
+| Wrong unit | refused: `invalid_amount` | refused: `invalid_amount` |
+| Container without a conveyor route | refused: `conveyor_unavailable` | refused: `conveyor_unavailable` |
+
+Afterwards A, B and the isolated container held exactly what they held before. Still open: a sorter that blocks the item, a nearly full destination with `up_to`, concurrent moves by the player, a ship on landing gear, a connector-docked container and a large item through small conveyors. Cargo stays off until those pass.
+
+### Switching cargo on
+
+Only when every case behaves as the game's own terminal would: set `CargoTransfersValidated = true` in `ShipOperations.cs`, move `transfer_items` from `EXPERIMENTAL_TOOLS` to `TOOLS` in `server/ship_tools.py`, replace `test_unvalidated_cargo_is_never_available` with a test for the offered tool, list the tool in `server/README.md` and the skill, and remove "Cargo transfers are not available yet" from the README and the Workshop description. Record the validation results below.
+
 ## v0.2.0 verification
 
 - In offline Creative on 2026-12-18 the build with full terminal control loaded without compile errors, so the game's mod script whitelist accepts it, including writing `ProgramData`.
