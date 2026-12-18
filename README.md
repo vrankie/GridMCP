@@ -31,7 +31,7 @@ python -B tools/test_wire.py
 
 ## Publish on the Steam Workshop
 
-The mod is published from the game as the local mod **GridMCP**. Build and check the upload folder with `./tools/Build-WorkshopMod.ps1`; see the [publishing checklist](workshop/PUBLISHING.md) for the thumbnail, description, tags and `modinfo.sbmi`.
+The mod is published from the game as the local mod **GridMCP**. Build and check the upload folder with `./tools/Build-WorkshopMod.ps1`. Players get the adapter from the GitHub release, packed with `./tools/Build-AdapterRelease.ps1 -Version <vX.Y.Z>`; see the [publishing checklist](workshop/PUBLISHING.md) for the thumbnail, description, tags and `modinfo.sbmi`.
 
 ## Documentation
 
@@ -42,4 +42,4 @@ The mod is published from the game as the local mod **GridMCP**. Build and check
 - [Transport feasibility study](docs/scheepsintegratie.md)
 - [Wire protocol](server/PROTOCOL.md)
 
-This is an unofficial, non-commercial project for [Space Engineers](https://store.steampowered.com/app/244850/Space_Engineers/) by Keen Software House. The development build targets game version [1.211.019](https://www.spaceengineersgame.com/space-engineers-hotfix-1-211-019/).
+Licensed under the [GNU General Public License v3.0](LICENSE). This is an unofficial, non-commercial project for [Space Engineers](https://store.steampowered.com/app/244850/Space_Engineers/) by Keen Software House. The development build targets game version [1.211.019](https://www.spaceengineersgame.com/space-engineers-hotfix-1-211-019/).

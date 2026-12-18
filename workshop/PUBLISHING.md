@@ -12,7 +12,7 @@ GridMCP is published from the game, as a local mod in `%APPDATA%\SpaceEngineers\
 
 ## Before publishing
 
-1. Fill in the adapter download link in `description.bbcode` (`[ADAPTER DOWNLOAD LINK]`). The adapter (`server/`) is not part of the mod, so players need a place to get it, for example a GitHub release.
+1. Players get the adapter (`server/`) from the GitHub release; `description.bbcode` links to https://github.com/vrankie/GridMCP/releases/latest. For a new adapter version run `./tools/Build-AdapterRelease.ps1 -Version <vX.Y.Z>` and attach the zip to a new release.
 2. Run the checks from the [README](../README.md) and build the upload folder:
 
    ```powershell
