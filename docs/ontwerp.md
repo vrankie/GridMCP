@@ -1,8 +1,8 @@
 # SE Ship MCP — ship companion design
 
-**Version 0.6 · Ready for a feasibility prototype**
+**Version 0.8 · Interface On/Off and agent ship selection**
 
-The player starts and manages an agent in Codex or Claude Code. An interface block gives the player control over access to one ship. The companion inspects that ship and requests operations its installed blocks can perform. Space Engineers remains responsible for simulating the results.
+The player starts and manages an agent in Codex or Claude Code. Each interface block gives the player control over access to its ship or station through the block's native On/Off switch. The agent lists enabled interfaces and can switch between them through the same local connection. Space Engineers simulates the requested operations.
 
 ## Decisions and limits
 
@@ -15,17 +15,17 @@ The player starts and manages an agent in Codex or Claude Code. An interface blo
 
 ## Player experience
 
-Build a small-grid or large-grid interface block. Open the K terminal and select **Off**, **Read only** or **Manage**. New, pasted and reloaded interfaces start Off. Read only permits inspection. Manage also requires the player to enable each desired category separately. Proposed categories are **Block settings**, **Production**, **Cargo transfers** and, if validated, **Native navigation**. All default to disabled. The agent cannot change these permissions.
+Build a small-grid or large-grid **Ship Companion Interface** on each ship or station the agent should be able to use. The native **On/Off** switch controls the complete companion connection for that interface. The game saves its normal enabled state. The prototype uses an inert upgrade-module definition with the mod's own full-cube model; the construction stages still reuse the Programmable Block's.
 
-Show the selected grids, last contact, last request and result. For the first implementation, show a preview in the terminal for every change. The player confirms or rejects that specific operation. Include quantities, units, source, destination and affected blocks. Confirmations expire, cannot be reused and become invalid on any target, parameter, access or selection change. A client approval alone never counts as in-game confirmation. This is a conservative design choice, not a finding about platform compliance.
+The adapter connects through the local game storage configured during setup. The agent calls `list_ships` and uses `select_ship` with an interface ID and the current selection revision. The catalog contains enabled, working, accessible interfaces with their grid IDs. The connection starts without a selected ship and can switch within the same connection. Supported requests run directly on that ship and report what the game observed.
 
-**Disconnect** immediately revokes the session and cancels pending requests. Power loss, block removal, owner change, world unload and stale contact do the same. A proposed five-minute management window can be renewed only by the player. A heartbeat never extends it. Disconnecting cannot undo a transfer or erase an accepted queue entry. Show which native tasks may still be running and how to stop them in the game. Do not silently restore previous settings.
+Show the selected grids, last contact, last request and result. Turning an interface Off, removing it or losing access clears its selection. A grid may carry several interfaces. The catalog lists each grid once: through the selected interface if it is on that grid, otherwise through the enabled interface with the lowest entity ID. The grid stays available while any of its interfaces is On, so turning one Off can change the grid's interface ID in the catalog. An agent therefore identifies a ship by its grid ID and lists the catalog again after `interface_unavailable`. After a reload, enabled interfaces return to the catalog and the adapter starts without a selection. An accepted assembler order may continue after the interface is turned Off. Show the player where to manage such orders in the game.
 
 ### Ship boundary
 
-Anchor selection to the interface grid. Include player-approved mechanical subgrids attached by rotors, hinges or pistons. Test the [mechanical grid group](https://keensoftwarehouse.github.io/SpaceEngineersModAPI/api/VRage.Game.ModAPI.GridLinkTypeEnum.html) against actual constructions. Exclude other ships and stations reached through connectors, landing gear or magnetic plates. Never follow a terminal group, conveyor path or electrical connection as a grant of access.
+Anchor selection to the interface grid. Include connected mechanical subgrids reached by rotors, hinges or pistons and apply the player's block access to observations and operations there. Test the [mechanical grid group](https://keensoftwarehouse.github.io/SpaceEngineersModAPI/api/VRage.Game.ModAPI.GridLinkTypeEnum.html) against actual constructions. Exclude other ships and stations reached through connectors, landing gear or magnetic plates.
 
-On a split, only the part containing the interface remains a candidate. On a merge or other membership change, invalidate pending requests and cached references. Require the player to confirm the new selection before disclosing new data. Prevent overlapping write sessions. Check the local player's actual block access on every read and again immediately before execution. Exclude inaccessible targets from aggregate data. If a shared network makes ship-only sourcing or routing unverifiable, decline the affected operation while connected.
+On a split, the interface anchors the remaining candidate. On a merge or other membership change, update the selection revision and invalidate cached references and older requests. Keep one selected interface at a time. Check local player access on reads and immediately before execution. Calculate aggregates from accessible blocks. Decline an operation if a shared network makes ship-only sourcing or routing unverifiable.
 
 ## Operations
 
@@ -35,17 +35,17 @@ On a split, only the part containing the interface remains a candidate. On a mer
 | Configure equipment | Set a reviewed terminal property such as a work light's enabled state | Arbitrary properties, raw terminal actions, script execution and indirect activation through timers or programmable blocks |
 | Produce components | Append an approved recipe to an accessible, compatible assembler in assembly mode | Grant output, supply missing inputs, change production speed, clear existing work or force completion |
 | Move cargo | Request a transfer of an existing stack between two permitted ship inventories using the game's conveyor checks | Set totals, add or delete items, ignore capacity, bypass filters or reach a docked inventory |
-| Navigate, if supported | Submit a player-confirmed GPS destination to installed native AI blocks | Direct flight control, inventing missing equipment, taking over existing tasks or using a custom controller as fallback |
+| Navigate, if supported | Submit a requested GPS destination to installed native AI blocks | Direct flight control, inventing missing equipment, taking over existing tasks or using a custom controller as fallback |
 
 ### Production
 
-Resolve the requested item and quantity to an allowed production blueprint and run count. Item IDs and blueprint IDs differ. Show batch rounding before approval. Recheck the assembler, mode, recipe compatibility and queue immediately before using [IMyProductionBlock.AddQueueItem](https://keensoftwarehouse.github.io/SpaceEngineersModAPI/api/Sandbox.ModAPI.Ingame.IMyProductionBlock.html). Let the game consume materials, power and time. Report queued, active, stalled or unknown from observations. A queue entry alone never proves that items were delivered. Avoid attributing output to a specific job when the game merges entries or another actor changes the queue.
+Resolve the requested item and quantity to an allowed production blueprint and run count. Item IDs and blueprint IDs differ. Report the requested quantity and runs. Recheck the assembler, mode, recipe compatibility and queue immediately before using [IMyProductionBlock.AddQueueItem](https://keensoftwarehouse.github.io/SpaceEngineersModAPI/api/Sandbox.ModAPI.Ingame.IMyProductionBlock.html). Let the game consume materials, power and time. Report queued, active, stalled or unknown from observations. Track delivery separately from queue entries. Avoid attributing output to a specific job when the game merges entries or another actor changes the queue.
 
 ### Cargo
 
 Specify both block IDs, inventory indices, item type, stack identity, amount and unit. Use exact quantities compatible with the item. Re-read the stack before dispatch. Check ship membership, ownership, connectivity, item-specific transfer eligibility and destination fit with [IMyInventory](https://keensoftwarehouse.github.io/SpaceEngineersModAPI/api/VRage.Game.ModAPI.Ingame.IMyInventory.html). Use the normal in-game transfer path with conveyor checks enabled. Verify sorter direction, port size, power and capacity in Survival. Disable the capability if any of these restrictions can be bypassed.
 
-Read both inventories afterward. Report requested and observed amounts separately. For an exact request, refuse a known shortfall before dispatch. For an explicit “up to” request, show the proposed smaller amount before confirmation. If concurrent activity prevents attribution, return unknown and do not retry automatically.
+Read both inventories afterward. Report requested, attempted and observed amounts separately. For an exact request, refuse a known shortfall before dispatch. For an explicit “up to” request, transfer no more than both inventories permit. If concurrent activity prevents attribution, return unknown and leave the attempt recorded.
 
 ### Native GPS navigation
 
@@ -75,7 +75,7 @@ Player starts Codex or Claude Code
               ↕ MCP over stdio
 Local MCP server owned by the user
               ↕ bounded, typed messages in mod storage (proposed)
-World component → interface permissions → approved ModAPI calls
+World component → enabled interface → reviewed ModAPI calls
               ↕
 Installed ship blocks and native game simulation
 ```
@@ -84,35 +84,37 @@ The local server owns tool schemas, validation and protocol handling. It never f
 
 ### Connection and storage experiment
 
-Start with one game instance and one adapter. The player selects a temporary pairing code in the block terminal and enters it through trusted local configuration outside model context. Never auto-select the first ship. Pairing prevents accidental selection. It cannot authenticate against other software with the same file permissions.
+Start with one game world and one adapter. The adapter holds a lock on the game storage directory and attaches when an interface is enabled and no client is active. The game records the adapter's client ID for the active session. The local account and other software with the same file permissions remain in the trust boundary.
 
 Test [IMyUtilities local storage](https://keensoftwarehouse.github.io/SpaceEngineersModAPI/api/VRage.Game.ModAPI.IMyUtilities.html) with the actual game build. External access, file locking, pause behaviour and latency are unverified. Tool discovery works with no world loaded. Ship calls then return offline.
 
 | File | Sole writer | Content |
 | --- | --- | --- |
-| `state-a.xml`, `state-b.xml` | Mod | Alternating complete snapshots with session, sequence and sample tick. Before pairing expose only selection information. |
-| `contact.xml` | Server | Session and advancing heartbeat, initially twice per second |
+| `state-a.xml`, `state-b.xml` | Mod | Alternating complete snapshots with connection, sequence, sample tick and current selection. Before attachment expose only whether an enabled interface is available. |
+| `contact.xml` | Server | Session, client and advancing heartbeat, initially twice per second |
 | `request.xml` | Server | One typed operation with request ID, selection revision and deadline |
 | `result.xml` | Mod | Acknowledgement, operation ID and observed outcome |
 
-Use bounded, versioned records. Close files after use. Reject malformed, oversized, incomplete or unexpected data, external entities, DTDs and path redirection. Read the newest complete snapshot for the active session. Start with one snapshot per second. After three seconds without progress, label data stale and stop dispatch. Test real elapsed deadlines across pauses. Acknowledge before overwriting a request. Return a pending ID promptly for player approval or native work so the channel remains free.
+Use bounded, versioned records. Close files after use. Reject malformed, oversized, incomplete or unexpected data, external entities, DTDs and path redirection. Read the newest complete snapshot for the active session. Start with one snapshot per second. After three seconds without progress, label data stale and stop dispatch. Test real elapsed deadlines across pauses. Acknowledge before overwriting a request. Return the command ID and observed outcome promptly so the channel remains free.
 
-Each envelope includes protocol version, session, interface, revision, request ID and expiry. Reject duplicate IDs with different contents. Return the recorded result for identical retries. Reject expired, replayed or stale operations even after recent results age out. After a timeout, query status and re-read state. Never automatically repeat a transfer or queue addition. A crash between dispatch and acknowledgement can leave an unknown outcome.
+Request and result envelopes include protocol version, session, client, interface, revision, request ID and expiry. A switch increments the selection revision and invalidates outstanding requests for the previous ship. Its acknowledgement echoes the original envelope and reports the new revision. Reject duplicate IDs with different contents. Replay of a cached observation still requires current access. Reject expired, replayed or stale operations even after recent results age out. After a timeout, query status and re-read state. A crash between dispatch and acknowledgement can leave an unknown outcome.
 
 ## MCP contract
 
 | Tool | Purpose |
 | --- | --- |
-| `get_ship_status` | Ship selection, permissions, freshness, damage, energy and observed motion |
+| `list_ships` | List enabled ships and stations with their interface IDs and the current selection revision |
+| `select_ship` | Select or switch to an enabled interface using the displayed ID and current revision |
+| `get_ship_status` | Ship selection, freshness, damage, energy and observed motion |
 | `list_blocks` | Filter by grid, type, group, name or damage. Default page size 50. |
 | `get_block` | Current state, supported settings, inventory summaries and limitations |
 | `list_inventory` | Page through accessible stacks with exact amounts and units |
 | `get_production_queue` | Show the current assembler queue and observed activity |
-| `set_property` | Preview a reviewed target value for explicit block IDs |
-| `queue_components` | Propose an append-only assembler order |
-| `transfer_items` | Propose one conveyor transfer between specified ship inventories |
+| `set_property` | Change a reviewed property on explicit block IDs and report the observed result |
+| `queue_components` | Submit an append-only assembler order |
+| `transfer_items` | Request one conveyor transfer between specified ship inventories after Survival validation |
 | `request_ai_destination` | Optional proposal for installed game AI, advertised only after successful validation |
-| `get_command_status` | Pending approval, accepted, rejected, expired, partial, completed or unknown, with observations |
+| `get_command_status` | Accepted, rejected, expired, partial, completed or unknown, with observations |
 
 Example request to `queue_components` and its immediate response:
 
@@ -121,10 +123,10 @@ Example request to `queue_components` and its immediate response:
 ```
 
 ```json
-{"command_id":"c42","status":"pending_approval","requested_units":20}
+{"command_id":"42","status":"accepted","requested_units":20,"run_count":20,"delivery":"unverified"}
 ```
 
-After approval, the mod rechecks scope, rights, target identity, permission, expiry and relevant state. A group never gains new targets after preview. Return per-target results without assuming atomicity. An enabled lamp without power may still report working as false. No generic action runner is exposed.
+Before executing, the mod checks the interface, scope, player access, target identity, expiry and relevant game state. Return each target's observed result. An enabled lamp without power may still report working as false. The tool surface uses typed operations.
 
 ## Open-source server distribution
 
@@ -132,8 +134,8 @@ Maintain one open-source MCP server in a separate GitHub repository. The user's 
 
 1. Before release, select an open-source licence, check dependency licences and replace the README placeholder with a link pinned to a reviewed commit. Record the supported mod and protocol versions. Never substitute a search result or a moving branch.
 2. The agent checks prerequisites and shows the user the source, dependencies, commands, permissions, paths and configuration changes before installation. Obtain approval before downloading or executing build code. Build without elevated privileges in a separate directory. Do not generate a replacement server if verification or compilation fails.
-3. Run the server tests, verify compatibility and configure the local build over stdio in the chosen control project. Begin with read tools only. Ask the player to enable read-only access and verify ship identity and freshness with `get_ship_status`. Install the optional skill only on request.
-4. Test both clients against the same fixtures, including expired requests, duplicate transfers, mismatched versions and read-only access. Reject incompatible versions before dispatch. Updates require a new verified revision and an explicit rebuild. Retain the previous working build for rollback.
+3. Run the server tests, verify compatibility and configure the local build over stdio in the chosen control project. Verify ship identity and freshness with `get_ship_status`. Install the optional skill on request.
+4. Test both clients against the same fixtures, including expired requests, duplicate writes, mismatched versions and all interfaces Off. Reject incompatible versions before dispatch. Updates require a new verified revision and an explicit rebuild. Retain the previous working build for rollback.
 
 ## Client security
 
@@ -144,17 +146,17 @@ Use a dedicated control project separate from development. Install the reviewed 
 | [Codex](https://developers.openai.com/codex/mcp/) | `.codex/config.toml` in a trusted project | [`.agents/skills/se-ship/SKILL.md`](https://developers.openai.com/codex/skills/) |
 | [Claude Code](https://code.claude.com/docs/en/mcp) | `.mcp.json` with user consent | [`.claude/skills/se-ship/SKILL.md`](https://code.claude.com/docs/en/skills) |
 
-Begin with read tools only. For Codex use [enabled_tools and per-tool approval settings](https://developers.openai.com/codex/config-reference/). Verify the equivalent client permission flow separately in Claude Code. Keep one optional skill text covering diagnosis, units and verification. It grants no permissions. The server must work without the skill.
+Codex and Claude Code can apply their own tool policies. The game uses the interface's native On/Off switch. Keep one optional skill text covering diagnosis, units and verification. The server also works without the skill.
 
-Treat all ship text as untrusted. Do not expose LCD contents, Custom Data, scripts or chat by default. Never derive instructions, tool descriptions, URLs or commands from block names. Limit message size and text length. Keep short-lived local logs of time, operation, opaque IDs and outcome. Exclude free text, credentials, pairing codes and conversations. Data returned to a client may enter its model context.
+Treat all ship text as untrusted. Keep LCD contents, Custom Data, scripts and chat outside the tool surface. Never derive instructions, tool descriptions, URLs or commands from block names. Limit message size and text length. Keep short-lived local logs of time, operation, opaque IDs and outcome. Exclude free text, credentials and conversations. Data returned to a client may enter its model context.
 
 ## Acceptance tests
 
-1. **Load and isolation.** Run the [load probe](mod-bouwen-en-testen.md) in offline Creative. Without a client, no external process or network connection starts. Test client discovery, read-only setup, missing skill and removal in both clients.
-2. **Transport.** Exercise 1,000 read round trips and separately test a confirmed lamp change. Record median and 95th percentile latency excluding human approval. Initial target under one second for 95% of requests. Interrupt writes, pause, reload, disconnect and replay stale messages. No unintended action may run.
+1. **Load and isolation.** Run the [load probe](mod-bouwen-en-testen.md) in offline Creative. Check that the enabled interface appears and that Off removes it. Test client discovery, missing skill and removal in both clients.
+2. **Transport.** Exercise 1,000 read round trips and test a direct lamp change with readback. Record median and 95th percentile latency. Initial target under one second for 95% of requests. Interrupt writes, pause, reload, disconnect and replay stale messages.
 3. **Coverage.** Check an independently counted small and large ship, including duplicate names, armour, partial construction, missing power, cargo and damaged blocks. Test rebuilding, subgrids, docking, splits, merges and pasted copies.
 4. **Survival.** Queue steel plates with and without ingots or power. Confirm that only the game creates output. Test full storage, blocked sorters, disconnected paths, wrong port sizes, shared station conveyors and concurrent moves. Check conservation of stock in an isolated transfer test.
-5. **Negative tests.** Reject direct repair, material creation, raw actions, steering, permission changes and forged approvals through both the client and transport. A malicious name or extra XML field cannot change the tool list. Revoking access cancels pending work.
+5. **Negative tests.** Reject direct repair, material creation, raw actions, steering and changes to companion access through both the client and transport. A malicious name or extra XML field cannot change the tool list. Turning the selected interface Off invalidates subsequent operations.
 6. **Optional AI.** Test absent equipment, active player control, occupied task slots, rejected destinations and a confirmed waypoint in open space. Verify that only native AI moves the ship. Check what happens on disconnect.
 7. **Scale.** Compare simulation cost, message size and query latency with the feature disabled and enabled on 1,000 and 10,000 blocks. Record game build, active mods, test world, expected and actual results.
 
@@ -162,7 +164,7 @@ Treat all ship text as untrusted. Do not expose LCD contents, Custom Data, scrip
 
 Prefer a free, clearly identified unofficial Workshop mod. Keep external executables, installers, plugins and skills out of the Workshop payload. Credit Keen and document rights to every contribution. Use the designated SDK and permitted tools. Review the [Keen EULA](https://www.spaceengineersgame.com/eula/), [modding guides](https://www.spaceengineersgame.com/modding-guides/), [plugin policy](https://www.spaceengineersgame.com/plugins/) and [Steam Subscriber Agreement, sections 4 and 6](https://store.steampowered.com/subscriber_agreement/) against the actual release.
 
-**Working interpretation.** A player reviewing a single ship operation differs from unattended gameplay. Native automation is part of the game. Neither fact establishes an exemption for an external agent. Keen permits modding subject to restrictions and prohibits cheats including bots. Steam's automation clause is broad. Treat inspection, confirmed operations and optional native navigation separately.
+Review the inspection tools, direct player-requested changes and any optional native navigation against the published terms before distribution.
 
 A distribution change cannot cure a restriction on use. Keen limits sharing of game UGC to designated platforms. Assess independently authored companion software and documentation separately for GitHub. Do not assume permission to publish the game mod there. If a feature conflicts with applicable terms, omit or redesign it even for private use.
 

@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.pyc
+
+# Blender backups
+*.blend1
+
+# Generated from the model sources (they embed local absolute paths)
+assets/ShipCompanionInterface/*.fbx
+assets/ShipCompanionInterface/ShipCompanionInterface_SEUT.blend
+
+# Build output
+dist/
+tools/wire-fixture/bin/
+tools/wire-fixture/obj/

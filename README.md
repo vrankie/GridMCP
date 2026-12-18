@@ -1,24 +1,33 @@
 # SE Ship MCP
 
-A proposed shipboard companion for **Space Engineers 1** on Windows. Inspect your ship, ask what it needs and request ordinary block operations through an agent you control. The first target is local singleplayer with OpenAI Codex (GPT) or Anthropic Claude Code.
+A shipboard companion prototype for **Space Engineers 1** on Windows, targeting local offline singleplayer. Build a Ship Companion Interface on each ship or station the agent should be able to use. The block is an airtight full cube with its own model ([source](assets/ShipCompanionInterface/README.md)); aim at its screen and press F to open the terminal. Its native On/Off switch controls access.
 
-**Design stage.** This repository currently contains documentation. There is no released mod, MCP server or skill to install. The examples below describe the intended experience.
+The [mod source](mod/) contains the small- and large-grid interface blocks, terminal controls and ship operations. The [adapter source](server/) is staged separately in this checkout for integration testing. It uses Python 3.10+ and MCP over stdio. This is an unpublished development build.
 
 ## Example requests
 
-- “Which blocks are damaged, and which of them are still under construction?”
-- “Queue 20 steel plates on the main assembler and tell me whether production has started.”
-- “Move up to 100 kg of ice from Cargo A to Cargo B if the ship’s conveyor system allows it.”
+- “Which blocks are damaged, and which are still under construction?”
+- “Show the main assembler's queue and current activity.”
+- “Turn on these hangar lights and verify their state.”
+- “Add 20 steel plates to the assembler queue and check whether production starts.”
 
-The game handles production and transfers. The companion cannot grant items, repair blocks, fly the ship directly or start an agent. The proposed optional navigation feature hands a destination to installed in-game navigation equipment.
+The game simulates production. A queue observation and delivered components are tracked separately. Cargo writes are gated on Survival validation of the conveyor checks. Native GPS assignment is absent pending public API validation.
 
-## Set up your agent
+## Run the development build
 
-**Pending release.** The GitHub source link is not available yet. Do not run setup until this project publishes a verified link.
+1. Follow the [local test instructions](docs/lokale-test.md) to load the mod in a separate offline world.
+2. Leave the interface **On** for each ship or station the agent should be able to inspect and operate. Configure the adapter's local storage path once. [Configure Codex or Claude Code](server/README.md)
+3. Use `list_ships` and `select_ship` to choose or switch to an enabled interface. Use `get_ship_status` to verify the active ship and data freshness. Ship data returned to your agent may enter its model context.
+4. Supported changes run directly on the selected ship. Turn the interface **Off** to remove it from the catalog and stop further ship calls.
 
-> Build and configure SE Ship MCP from <verified GitHub source URL> for this project. Start read-only.
+## Run automated checks
 
-The player controls access in the block terminal. Setup belongs in this README. No game button installs software. Ship data returned to your agent may enter its model context.
+```powershell
+./tools/Test-ModBuild.ps1
+./tools/Test-ModAssets.ps1
+python -B -m unittest discover -s server/tests -v
+python -B tools/test_wire.py
+```
 
 ## Documentation
 
@@ -27,5 +36,6 @@ The player controls access in the block terminal. Setup belongs in this README. 
 - [Building and testing a mod](docs/mod-bouwen-en-testen.md)
 - [ModAPI reference](docs/modapi.md)
 - [Transport feasibility study](docs/scheepsintegratie.md)
+- [Wire protocol](server/PROTOCOL.md)
 
-This is an unofficial, non-commercial project for [Space Engineers](https://store.steampowered.com/app/244850/Space_Engineers/) by Keen Software House. The design references game version [1.211.019](https://www.spaceengineersgame.com/space-engineers-hotfix-1-211-019/). Recheck compatibility after updates. Space Engineers 2 uses a different toolchain.
+This is an unofficial, non-commercial project for [Space Engineers](https://store.steampowered.com/app/244850/Space_Engineers/) by Keen Software House. The development build targets game version [1.211.019](https://www.spaceengineersgame.com/space-engineers-hotfix-1-211-019/).

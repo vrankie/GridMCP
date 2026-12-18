@@ -1,0 +1,563 @@
+import io
+import json
+import os
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from serve import Server
+from ship_bridge import (
+    MAX_OUTPUT,
+    BadRecord,
+    Bridge,
+    BridgeError,
+    Configuration,
+    LegacyConfiguration,
+    Snapshot,
+    now_ms,
+    write_record,
+)
+
+
+SERVER = Path(__file__).resolve().parents[1] / "serve.py"
+SESSION = "e" * 32
+INITIALIZE = {
+    "jsonrpc": "2.0", "id": 1, "method": "initialize",
+    "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "tests"}},
+}
+INITIALIZED = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+
+
+def request(method, params=None, request_id=2):
+    return {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params or {}}
+
+
+def call(name, arguments=None, request_id=2):
+    return request("tools/call", {"name": name, "arguments": arguments or {}}, request_id)
+
+
+def payload(response):
+    return json.loads(response["result"]["content"][0]["text"])
+
+
+def state_record(sequence, **updates):
+    fields = {
+        "version": "3", "session": SESSION, "interface": "0", "revision": "1", "sequence": str(sequence),
+        "tick": str(sequence * 60), "sampled": str(now_ms()), "paired": "false", "access": "off",
+        "client": "", "available": "true",
+    }
+    data = updates.pop("data", {})
+    fields.update(updates)
+    state = ET.Element("state", fields)
+    ET.SubElement(state, "data").text = json.dumps(data)
+    return state
+
+
+class GameFixture:
+    def __init__(self, path, status=None):
+        self.path = path
+        self.status = status or {}
+        self._stop = False
+        self._accept = True
+        self.requests = []
+        self.sequence = 0
+        self.contacts = []
+        self.client = ""
+        self.interface = "0"
+        self.revision = 1
+        self.enabled_interfaces = {
+            "47": ("Scout", "ship"),
+            "48": ("Outpost", "station"),
+        }
+        self.lights = {"12": True, "13": True}
+        self.queue = []
+        self.commands = {}
+        self.rescope_before_command_ack = False
+        self.thread = threading.Thread(target=self.run, daemon=True)
+
+    def publish(self):
+        self.sequence += 1
+        name, _ = self.enabled_interfaces.get(self.interface, ("", ""))
+        data = {"name": name, **self.status} if self.interface == "47" else {"name": name} if name else {}
+        state = state_record(
+            self.sequence, client=self.client, paired="true" if self.client else "false",
+            interface=self.interface, revision=str(self.revision), access="on" if name else "off", data=data,
+            available="true" if self.enabled_interfaces else "false",
+        )
+        filename = "state-a.xml" if self.sequence % 2 else "state-b.xml"
+        write_record(self.path / filename, state)
+
+    def run(self):
+        while not self._stop:
+            contact = self.read("contact.xml")
+            if contact is not None and not self.client and contact.get("session") == SESSION:
+                self.contacts.append(contact.attrib)
+                self.client = contact.get("client")
+            self.publish()
+            operation = self.read("request.xml")
+            if operation is not None and (
+                not self.requests or operation.get("id") != self.requests[-1].get("id")
+            ):
+                self.requests.append(operation)
+                if self._accept:
+                    self.reply(operation)
+            time.sleep(0.01)
+
+    def reply(self, request):
+        fields = {key: value for key, value in request.attrib.items() if key != "action"}
+        result = ET.Element("result", fields, status="ok")
+        action = request.get("action")
+        command_id = request.get("id")
+        args = {arg.get("name"): arg for arg in request}
+        data = {"action": action}
+        if action == "list_ships":
+            data = {
+                "ships": [
+                    {"interface_id": target, "grid_id": str(int(target) + 10), "name": name,
+                     "static": kind == "station", "ship_or_station": kind, "access": "on",
+                     "current": self.interface == target}
+                    for target, (name, kind) in self.enabled_interfaces.items()
+                ],
+                "selection_revision": self.revision,
+            }
+        elif action == "select_ship":
+            target = args["interface_id"].text
+            if target not in self.enabled_interfaces:
+                result.set("status", "error")
+                data = {"code": "access_denied", "message": "The requested interface is not authorized."}
+            else:
+                if target != self.interface:
+                    self.interface = target
+                    self.revision += 1
+                data = {"interface_id": target, "selection_revision": self.revision}
+        elif action == "set_property":
+            ids = [block.text for block in args["block_ids"]]
+            value = args["value"].text == "true"
+            for block_id in ids:
+                self.lights[block_id] = value
+            data = {
+                "command_id": command_id, "status": "completed",
+                "targets": [{"block_id": block_id, "enabled": self.lights[block_id]} for block_id in ids],
+            }
+            self.commands[command_id] = data
+            if self.rescope_before_command_ack:
+                # The game re-initializes the same interface after a grid change and the adapter
+                # observes the new revision before the acknowledgement of the executed command.
+                self.revision += 1
+                self.publish()
+                time.sleep(0.25)
+        elif action == "queue_components":
+            count = int(args["quantity"].text)
+            self.queue.append((args["component"].text, count))
+            data = {"command_id": command_id, "status": "accepted", "requested_units": count}
+            self.commands[command_id] = data
+        elif action == "get_command_status":
+            observed = args["command_id"].text
+            data = self.commands.get(observed, {"command_id": observed, "status": "unknown"})
+        ET.SubElement(result, "data").text = json.dumps(data)
+        write_record(self.path / "result.xml", result)
+
+    def read(self, filename):
+        try:
+            return ET.fromstring((self.path / filename).read_bytes())
+        except (OSError, ET.ParseError):
+            return None
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self._stop = True
+        self.thread.join()
+
+
+def wait_for(predicate, seconds=2):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.01)
+    raise AssertionError("timed out waiting for fixture")
+
+
+def has_scope(bridge, interface="0"):
+    try:
+        return bridge.call("get_ship_status", {}).get("interface_id") == interface
+    except BridgeError:
+        return False
+
+
+class McpTests(unittest.TestCase):
+    def setUp(self):
+        self.server = Server(Bridge())
+
+    def initialize(self):
+        response = self.server.handle(INITIALIZE)
+        self.assertEqual(response["result"]["protocolVersion"], "2025-11-25")
+        self.assertIsNone(self.server.handle(INITIALIZED))
+
+    def test_stdio_discovery_works_without_game(self):
+        requests = [INITIALIZE, INITIALIZED, request("tools/list"), call("get_ship_status", request_id=3)]
+        raw = "".join(json.dumps(value) + "\n" for value in requests).encode("utf-8")
+        process = subprocess.run([sys.executable, "-B", str(SERVER)], input=raw, capture_output=True, check=True)
+        initialized, discovered, status = map(json.loads, process.stdout.splitlines())
+        self.assertEqual(process.stderr, b"")
+        self.assertEqual(initialized["result"]["capabilities"], {"tools": {"listChanged": False}})
+        tools = {item["name"] for item in discovered["result"]["tools"]}
+        self.assertEqual(tools, {
+            "get_ship_status", "list_blocks", "get_block", "list_inventory", "get_production_queue",
+            "get_command_status", "list_ships", "select_ship", "set_property", "queue_components",
+        })
+        self.assertEqual(payload(status)["code"], "offline")
+        self.assertTrue(status["result"]["isError"])
+
+    def test_invalid_framing_and_duplicate_properties(self):
+        incoming = io.BytesIO(b'{"jsonrpc":"2.0","id":9,"id":2,"method":"ping"}\n[]\n')
+        outgoing = io.BytesIO()
+        self.server.serve(incoming, outgoing)
+        duplicated, batch = map(json.loads, outgoing.getvalue().splitlines())
+        self.assertEqual(duplicated["error"]["code"], -32700)
+        self.assertEqual(batch["error"]["code"], -32600)
+
+    def test_explicit_tool_contract(self):
+        self.initialize()
+        bad_arguments = self.server.handle(call("list_blocks", {"page_size": True}))
+        self.assertEqual(payload(bad_arguments)["code"], "invalid_arguments")
+        forged_confirmation = self.server.handle(call("set_property", {
+            "block_ids": ["12"], "property": "enabled", "value": False, "selection_revision": 1, "confirmed": True,
+        }))
+        self.assertEqual(payload(forged_confirmation)["code"], "invalid_arguments")
+        not_a_ship_id = self.server.handle(call("select_ship", {"interface_id": "0", "selection_revision": 1}))
+        self.assertEqual(payload(not_a_ship_id)["code"], "invalid_arguments")
+        unknown = self.server.handle(call("raw_action"))
+        self.assertEqual(unknown["error"]["code"], -32602)
+
+    def test_old_client_negotiation(self):
+        old = {**INITIALIZE, "params": {**INITIALIZE["params"], "protocolVersion": "2024-11-05"}}
+        response = self.server.handle(old)
+        self.assertEqual(response["result"]["protocolVersion"], "2024-11-05")
+
+
+class FileTransportTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name)
+
+    def bridge(self):
+        bridge = Bridge(Configuration(self.path))
+        self.addCleanup(bridge.close)
+        return bridge
+
+    def select(self, bridge, target="47"):
+        status = bridge.call("get_ship_status", {})
+        selected = bridge.call("select_ship", {"interface_id": target, "selection_revision": status["selection_revision"]})
+        wait_for(lambda: has_scope(bridge, target))
+        return selected["selection_revision"]
+
+    def connect_and_select(self, bridge):
+        wait_for(lambda: has_scope(bridge))
+        self.assertEqual(self.select(bridge), 2)
+
+    def test_world_configuration_only(self):
+        config = self.path / "local-settings.json"
+        data = {"storage_path": str(self.path)}
+        config.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(Configuration.read(config), Configuration(self.path))
+        for field, value in (("pairing_code", "012345"), ("management_tools", False), ("enable_experimental_cargo", True)):
+            with self.subTest(field=field):
+                config.write_text(json.dumps({**data, field: value}), encoding="utf-8")
+                with self.assertRaises(LegacyConfiguration):
+                    Configuration.read(config)
+        process = subprocess.run(
+            [sys.executable, "-B", str(SERVER), "--config", str(config)], stdin=subprocess.DEVNULL,
+            capture_output=True,
+        )
+        self.assertEqual(process.returncode, 2)
+        self.assertEqual(process.stdout, b"")
+        self.assertIn(b"only storage_path", process.stderr)
+
+    def test_enabled_ships_and_direct_light_and_queue_operations(self):
+        with GameFixture(self.path, {"description": "< untrusted name >"}) as game:
+            bridge = self.bridge()
+            wait_for(lambda: has_scope(bridge))
+            self.assertEqual(
+                set(game.contacts[0]), {"version", "session", "client", "sequence", "expires"},
+            )
+            neutral = bridge.call("get_ship_status", {})
+            self.assertEqual(neutral["status"], "no_selection")
+            self.assertNotIn("description", neutral)
+            with self.assertRaises(BridgeError) as no_selection:
+                bridge.call("get_block", {"block_id": "12"})
+            self.assertEqual(no_selection.exception.payload["code"], "no_selection")
+            scopes = bridge.call("list_ships", {})
+            self.assertEqual([ship["interface_id"] for ship in scopes["ships"]], ["47", "48"])
+            with self.assertRaises(BridgeError) as unauthorized:
+                bridge.call("select_ship", {"interface_id": "49", "selection_revision": scopes["selection_revision"]})
+            self.assertEqual(unauthorized.exception.payload["code"], "access_denied")
+            revision = self.select(bridge)
+            status = bridge.call("get_ship_status", {})
+            self.assertEqual(status["interface_id"], "47")
+            self.assertEqual(status["description"], "< untrusted name >")
+            server = Server(bridge)
+            server.handle(INITIALIZE)
+            server.handle(INITIALIZED)
+            inputs = {"block_ids": ["12", "13"], "property": "enabled", "value": False, "selection_revision": revision}
+            response = server.handle(call("set_property", inputs))
+            lamp = payload(response)
+            self.assertEqual(lamp["status"], "completed")
+            self.assertEqual(game.lights, {"12": False, "13": False})
+            self.assertEqual(payload(server.handle(call("get_command_status", {"command_id": lamp["command_id"]}))), lamp)
+            args = {arg.get("name"): arg for arg in game.requests[-2]}
+            self.assertEqual(args["value"].text, "false")
+            self.assertEqual(args["value"].get("type"), "bool")
+            self.assertEqual([child.text for child in args["block_ids"]], ["12", "13"])
+            self.assertEqual(args["selection_revision"].get("type"), "int")
+            queue = payload(server.handle(call("queue_components", {
+                "assembler_id": "30", "component": "SteelPlate", "quantity": 20, "selection_revision": revision,
+            })))
+            self.assertEqual(queue["status"], "accepted")
+            self.assertEqual(game.queue, [("SteelPlate", 20)])
+            self.assertEqual(self.select(bridge, "48"), 3)
+            station = bridge.call("get_ship_status", {})
+            self.assertEqual(station["name"], "Outpost")
+            self.assertNotIn("description", station)
+            self.assertEqual(station["access"], "on")
+            with self.assertRaises(BridgeError) as stale_revision:
+                bridge.call("select_ship", {"interface_id": "47", "selection_revision": revision})
+            self.assertEqual(stale_revision.exception.payload["code"], "selection_changed")
+
+    def test_old_selection_revision_blocks_a_write(self):
+        with GameFixture(self.path) as game:
+            bridge = self.bridge()
+            self.connect_and_select(bridge)
+            self.select(bridge, "48")
+            with self.assertRaises(BridgeError) as error:
+                bridge.call("queue_components", {"selection_revision": 2})
+            self.assertEqual(error.exception.payload["code"], "selection_changed")
+            self.assertEqual(len(game.requests), 2)
+            self.assertFalse(game.queue)
+
+    def test_selection_ack_hides_the_prior_scope_until_publication(self):
+        bridge = self.bridge()
+        write_record(self.path / "state-a.xml", state_record(
+            1, paired="true", client=bridge.client, interface="47", access="on", data={"name": "Scout"},
+        ))
+        wait_for(lambda: has_scope(bridge, "47"))
+        with ThreadPoolExecutor(max_workers=1) as dispatch:
+            pending = dispatch.submit(bridge.call, "select_ship", {"interface_id": "48", "selection_revision": 1})
+            request_path = self.path / "request.xml"
+            wait_for(request_path.is_file)
+            operation = ET.parse(request_path).getroot()
+            fields = {key: value for key, value in operation.attrib.items() if key != "action"}
+            result = ET.Element("result", fields, status="ok")
+            ET.SubElement(result, "data").text = '{"interface_id":"48","selection_revision":2}'
+            write_record(self.path / "result.xml", result)
+            self.assertEqual(pending.result(timeout=3), {"interface_id": "48", "selection_revision": 2})
+        with self.assertRaises(BridgeError) as updating:
+            bridge.call("get_ship_status", {})
+        self.assertEqual(updating.exception.payload["code"], "selection_updating")
+        write_record(self.path / "state-b.xml", state_record(
+            2, paired="true", client=bridge.client, interface="48", revision="2", access="on",
+            data={"name": "Outpost"},
+        ))
+        wait_for(lambda: has_scope(bridge, "48"))
+        self.assertEqual(bridge.call("get_ship_status", {})["name"], "Outpost")
+
+    def test_incomplete_oversized_and_unexpected_xml(self):
+        path = self.path / "state-a.xml"
+        for invalid in (
+            b"<state",
+            b"<!DOCTYPE state [<!ENTITY x SYSTEM 'file:///local'>]><state>&x;</state>",
+            b"<!-- ignored by some XML parsers --><state/>",
+            b'<?xml version="1.0"?><state/>',
+            b"x" * (MAX_OUTPUT + 1),
+        ):
+            path.write_bytes(invalid)
+            with self.assertRaises(BadRecord):
+                Snapshot.read(path)
+        record = state_record(1, unexpected="true")
+        write_record(path, record)
+        with self.assertRaises(BadRecord):
+            Snapshot.read(path)
+        path.write_bytes(ET.tostring(state_record(1)).replace(b"<state ", b'<state xmlns:x="urn:extra" '))
+        with self.assertRaises(BadRecord):
+            Snapshot.read(path)
+        write_record(path, state_record(1, paired="true", client="f" * 32, interface="47", access="read_only"))
+        with self.assertRaises(BadRecord):
+            Snapshot.read(path)
+
+    def test_snapshot_cannot_be_read_by_another_client(self):
+        old_client = "f" * 32
+        path = self.path / "state-a.xml"
+        write_record(path, state_record(
+            2, paired="true", client=old_client, interface="47", access="on", data={"name": "Private"},
+        ))
+        bridge = self.bridge()
+        wait_for(lambda: bridge._state is not None)
+        with self.assertRaises(BridgeError) as error:
+            bridge.call("get_ship_status", {})
+        self.assertEqual(error.exception.payload["code"], "access_denied")
+        self.assertNotIn("Private", str(error.exception.payload))
+        self.assertFalse((self.path / "contact.xml").exists())
+
+    def test_incompatible_version_stops_connection(self):
+        write_record(self.path / "state-a.xml", state_record(2, version="2"))
+        bridge = self.bridge()
+        wait_for(lambda: bridge._incompatible)
+        with self.assertRaises(BridgeError) as error:
+            bridge.call("get_ship_status", {})
+        self.assertEqual(error.exception.payload["code"], "incompatible_version")
+        self.assertFalse((self.path / "contact.xml").exists())
+
+    def test_timeout_does_not_repeat_writes_and_recovers_after_ack(self):
+        with GameFixture(self.path) as game:
+            bridge = self.bridge()
+            self.connect_and_select(bridge)
+            order = {"assembler_id": "30", "component": "SteelPlate", "quantity": 20, "selection_revision": 2}
+            game._accept = False
+            with patch("ship_bridge.ACK_WAIT_SECONDS", 0.18):
+                with self.assertRaises(BridgeError) as timeout:
+                    bridge.call("queue_components", order)
+                self.assertEqual(timeout.exception.payload["code"], "unknown")
+                command_id = timeout.exception.payload["command_id"]
+                result = ET.Element("result", {
+                    key: value for key, value in game.requests[1].attrib.items() if key != "action"
+                }, status="ok")
+                result_payload = ET.SubElement(result, "data")
+                result_payload.text = json.dumps({"command_id": command_id, "status": "accepted"})
+                for field, value in (
+                    ("session", "f" * 32), ("expires", str(int(result.get("expires")) - 1)), ("version", "2"),
+                ):
+                    with self.subTest(field=field):
+                        original = result.get(field)
+                        result.set(field, value)
+                        write_record(self.path / "result.xml", result)
+                        with self.assertRaises(BridgeError) as ignored:
+                            bridge.call("get_command_status", {"command_id": command_id})
+                        self.assertEqual(ignored.exception.payload["code"], "unknown")
+                        result.set(field, original)
+                result_payload.text = json.dumps({"command_id": command_id, "status": "pending_approval"})
+                write_record(self.path / "result.xml", result)
+                with self.assertRaises(BridgeError) as old_preview:
+                    bridge.call("get_command_status", {"command_id": command_id})
+                self.assertEqual(old_preview.exception.payload["code"], "unknown")
+                self.assertEqual(len(game.requests), 2)
+            game.reply(game.requests[1])
+            game._accept = True
+            result = bridge.call("get_command_status", {"command_id": command_id})
+            self.assertEqual(result, {"command_id": command_id, "status": "accepted", "requested_units": 20})
+            self.assertEqual(game.queue, [("SteelPlate", 20)])
+            self.assertEqual(len(game.requests), 3)
+
+    def test_command_outcome_survives_a_scope_change_before_its_ack(self):
+        with GameFixture(self.path) as game:
+            bridge = self.bridge()
+            self.connect_and_select(bridge)
+            game.rescope_before_command_ack = True
+            lamp = bridge.call("set_property", {
+                "block_ids": ["12"], "property": "enabled", "value": False, "selection_revision": 2,
+            })
+            self.assertEqual(lamp["status"], "completed")
+            self.assertEqual(game.lights["12"], False)
+            game.rescope_before_command_ack = False
+            self.assertEqual(bridge.call("get_command_status", {"command_id": lamp["command_id"]}), lamp)
+            with self.assertRaises(BridgeError) as stale_revision:
+                bridge.call("set_property", {
+                    "block_ids": ["12"], "property": "enabled", "value": True, "selection_revision": 2,
+                })
+            self.assertEqual(stale_revision.exception.payload["code"], "selection_changed")
+
+    def test_stale_data_is_never_returned(self):
+        bridge = self.bridge()
+        write_record(self.path / "state-a.xml", state_record(
+            3, paired="true", client=bridge.client, interface="47", access="on",
+            data={"name": "Private"}, sampled=str(now_ms() - 3100),
+        ))
+        wait_for(lambda: bridge._state is not None)
+        with self.assertRaises(BridgeError) as error:
+            bridge.call("get_ship_status", {})
+        self.assertEqual(error.exception.payload["code"], "stale")
+
+    def test_revocation_removes_paired_data_and_new_session_starts_unselected(self):
+        bridge = self.bridge()
+        write_record(self.path / "state-a.xml", state_record(
+            1, paired="true", client=bridge.client, interface="47", access="on", data={"name": "Private"},
+        ))
+        wait_for(lambda: has_scope(bridge, "47"))
+        write_record(self.path / "state-b.xml", state_record(2, available="false", revision="2"))
+        wait_for(lambda: not bridge._state.available)
+        with self.assertRaises(BridgeError) as error:
+            bridge.call("get_ship_status", {})
+        self.assertEqual(error.exception.payload["code"], "access_denied")
+        self.assertNotIn("Private", str(error.exception.payload))
+        with self.assertRaises(BridgeError) as denied:
+            bridge.call("set_property", {"block_ids": ["12"], "property": "enabled", "value": False,
+                                         "selection_revision": 1})
+        self.assertEqual(denied.exception.payload["code"], "access_denied")
+        self.assertFalse((self.path / "request.xml").exists())
+        next_session = "a" * 32
+        write_record(self.path / "state-a.xml", state_record(1, session=next_session))
+        wait_for(lambda: (
+            (self.path / "contact.xml").exists()
+            and ET.parse(self.path / "contact.xml").getroot().get("session") == next_session
+        ))
+        write_record(self.path / "state-b.xml", state_record(2, session=next_session, paired="true", client=bridge.client))
+        wait_for(lambda: has_scope(bridge))
+        self.assertEqual(bridge.call("get_ship_status", {})["status"], "no_selection")
+
+    def test_world_reconnects_after_backward_wall_clock_change(self):
+        bridge = self.bridge()
+        write_record(self.path / "state-a.xml", state_record(
+            20, paired="true", client=bridge.client, interface="47", access="on",
+        ))
+        wait_for(lambda: has_scope(bridge, "47"))
+        with patch("ship_bridge.now_ms", return_value=now_ms() - 10_000) as earlier:
+            new_session = "b" * 32
+            write_record(self.path / "state-b.xml", state_record(
+                1, session=new_session, paired="true", client=bridge.client, sampled=str(earlier()),
+            ))
+            wait_for(lambda: has_scope(bridge))
+        wait_for(lambda: bridge._state.session == new_session)
+        self.assertIn(SESSION, bridge._retired_sessions)
+
+    def test_unvalidated_cargo_is_never_available(self):
+        with GameFixture(self.path, {"cargo_transfers": True}) as game:
+            bridge = self.bridge()
+            self.connect_and_select(bridge)
+            self.assertNotIn("transfer_items", Server(bridge).tools)
+            with self.assertRaises(BridgeError) as error:
+                bridge.call("transfer_items", {})
+            self.assertEqual(error.exception.payload["code"], "unsupported_action")
+            self.assertEqual(len(game.requests), 1)
+
+    @unittest.skipUnless(os.environ.get("SESHIP_TRANSPORT_BENCHMARK") == "1", "opt-in fixture benchmark")
+    def test_thousand_file_round_trips(self):
+        with GameFixture(self.path) as game:
+            bridge = self.bridge()
+            self.connect_and_select(bridge)
+            samples = []
+            for _ in range(1000):
+                started = time.monotonic()
+                self.assertEqual(bridge.call("list_blocks", {"page_size": 50}), {"action": "list_blocks"})
+                samples.append((time.monotonic() - started) * 1000)
+            self.assertEqual(len(game.requests), 1001)
+            p95 = sorted(samples)[949]
+            print(f"Fixture file round trips: {len(samples)}, median {statistics.median(samples):.1f} ms, "
+                  f"p95 {p95:.1f} ms")
+            self.assertLess(p95, 1000)
+
+
+if __name__ == "__main__":
+    unittest.main()

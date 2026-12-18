@@ -25,6 +25,6 @@ Use only approved ModAPI features. Do not rely on arbitrary paths, HTTP listener
 
 ## Separate write experiment
 
-Test a player-confirmed change to a lamp. Check authority, ship selection and limits immediately before execution. Verify the resulting value inside the game. Record behaviour on disconnect, expiry, grid changes and manual intervention. Document required installation steps and the permitted distribution channel.
+Use the enabled interface to change one reviewed test lamp. Check ship selection, player block access and limits immediately before execution. Verify the resulting value inside the game. Record behavior when switching ships, turning the interface Off, expiring transport, or changing grid topology. Document installation steps and the permitted distribution channel.
 
 The storage path, latency budget, compatibility across game updates and ability to restrict access to a single ship remain experimental. If the experiment fails, keep the in-game status panel and revisit the transport within the permitted API.

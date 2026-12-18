@@ -1,0 +1,158 @@
+"""MCP tool definitions and matching closed-schema argument validation."""
+
+import re
+from dataclasses import dataclass
+
+
+class InvalidArguments(ValueError):
+    """A tool call has an unsupported argument or value."""
+
+
+ENTITY = {"type": "string", "pattern": r"^-?[1-9][0-9]{0,18}$"}
+BLOCK = {"type": "string", "minLength": 1, "maxLength": 128}
+TEXT = {"type": "string", "minLength": 1, "maxLength": 96}
+CURSOR = {"type": "string", "minLength": 1, "maxLength": 128}
+COMMAND = {"type": "string", "pattern": r"^[1-9][0-9]{0,18}$"}
+IDENTIFIER = {"type": "string", "pattern": r"^[A-Za-z0-9_./-]{1,128}$"}
+INDEX = {"type": "integer", "minimum": 0, "maximum": 31, "default": 0}
+PAGE_SIZE = {"type": "integer", "minimum": 1, "maximum": 100, "default": 50}
+REVISION = {"type": "integer", "minimum": 1, "maximum": 2**53 - 1}
+BOOL = {"type": "boolean"}
+
+
+@dataclass(frozen=True)
+class Tool:
+    description: str
+    fields: dict
+    required: tuple = ()
+    mutates_ship: bool = False
+
+    def definition(self, name):
+        annotations = {"readOnlyHint": not self.mutates_ship and name != "select_ship", "openWorldHint": False}
+        if name == "select_ship":
+            annotations["destructiveHint"] = False
+        return {
+            "name": name,
+            "description": self.description,
+            "inputSchema": {
+                "type": "object",
+                "properties": self.fields,
+                "required": list(self.required),
+                "additionalProperties": False,
+            },
+            "annotations": annotations,
+        }
+
+    def validate(self, arguments):
+        if not isinstance(arguments, dict):
+            raise InvalidArguments("arguments must be an object")
+        if arguments.keys() - self.fields.keys():
+            raise InvalidArguments("unexpected tool argument")
+        for field in self.required:
+            if field not in arguments:
+                raise InvalidArguments(f"{field} is required")
+        values = {}
+        for field, value in arguments.items():
+            validate_value(field, value, self.fields[field])
+            values[field] = value
+        if values.get("cursor") is None:
+            for field, schema in self.fields.items():
+                if "default" in schema:
+                    values.setdefault(field, schema["default"])
+        return values
+
+
+def validate_value(field, value, schema):
+    expected = {"string": str, "integer": int, "boolean": bool, "array": list}
+    if type(value) is not expected[schema["type"]]:
+        raise InvalidArguments(f"{field} has the wrong type")
+    if "enum" in schema and value not in schema["enum"]:
+        raise InvalidArguments(f"{field} has an unsupported value")
+    if isinstance(value, str):
+        if not schema.get("minLength", 0) <= len(value) <= schema.get("maxLength", 256):
+            raise InvalidArguments(f"{field} has the wrong length")
+        if any(ord(character) < 32 or ord(character) in (127, 0xFFFE, 0xFFFF)
+               or 0xD800 <= ord(character) <= 0xDFFF
+               for character in value):
+            raise InvalidArguments(f"{field} contains an unsupported character")
+        if "pattern" in schema and re.fullmatch(schema["pattern"], value) is None:
+            raise InvalidArguments(f"{field} has the wrong format")
+        if schema is ENTITY and not -(2**63) <= int(value) < 2**63:
+            raise InvalidArguments(f"{field} is outside the entity ID range")
+        if schema is COMMAND and int(value) >= 2**63:
+            raise InvalidArguments(f"{field} is outside the command ID range")
+    if type(value) is int and not schema["minimum"] <= value <= schema["maximum"]:
+        raise InvalidArguments(f"{field} is outside the supported range")
+    if isinstance(value, list):
+        if not schema["minItems"] <= len(value) <= schema["maxItems"]:
+            raise InvalidArguments(f"{field} has the wrong number of entries")
+        for item in value:
+            validate_value(field, item, schema["items"])
+        if len(set(value)) != len(value):
+            raise InvalidArguments(f"{field} contains duplicate targets")
+
+
+TOOLS = {
+    "list_ships": Tool(
+        "List only ships and stations with enabled interfaces in the game. "
+        "Includes the current selection revision and the interface ID for each available scope.",
+        {},
+    ),
+    "select_ship": Tool(
+        "Select a ship or station with an enabled interface by ID. Use the selection revision "
+        "from list_ships. This changes the scope used for later reads and supported actions.",
+        {"interface_id": ENTITY, "selection_revision": REVISION}, ("interface_id", "selection_revision"),
+    ),
+    "get_ship_status": Tool(
+        "Read the current ship's identity, freshness, selection, permissions, damage, energy and observed motion. "
+        "If there is no selection, use list_ships and select_ship.",
+        {},
+    ),
+    "list_blocks": Tool(
+        "Search accessible blocks, including armor and unfinished blocks. Use the returned next cursor "
+        "with the same filters to continue. Page size defaults to 50.",
+        {
+            "grid_id": ENTITY, "type": TEXT, "group": TEXT, "name": TEXT, "damaged": BOOL,
+            "page_size": PAGE_SIZE, "cursor": CURSOR,
+        },
+    ),
+    "get_block": Tool(
+        "Read a block's current state, supported settings and inventory summaries using its returned ID.",
+        {"block_id": BLOCK}, ("block_id",),
+    ),
+    "list_inventory": Tool(
+        "Read accessible inventory stacks and exact quantities. Inventory index defaults to zero. "
+        "Send the same block ID and inventory index with the returned cursor.",
+        {"block_id": BLOCK, "inventory_index": INDEX, "page_size": PAGE_SIZE, "cursor": CURSOR},
+        ("block_id",),
+    ),
+    "get_production_queue": Tool(
+        "Read an assembler's current queue and observed production activity.",
+        {"assembler_id": ENTITY}, ("assembler_id",),
+    ),
+    "get_command_status": Tool(
+        "Read the game-observed status of a previously submitted command by its command ID.",
+        {"command_id": COMMAND}, ("command_id",),
+    ),
+    "set_property": Tool(
+        "Change the enabled setting on explicit, supported light IDs through the game. "
+        "Returns a command ID and reports the observed outcome for each affected block.",
+        {
+            "block_ids": {"type": "array", "items": ENTITY, "minItems": 1, "maxItems": 10,
+                          "uniqueItems": True},
+            "property": {"type": "string", "enum": ["enabled"]}, "value": BOOL,
+            "selection_revision": REVISION,
+        },
+        ("block_ids", "property", "value", "selection_revision"), mutates_ship=True,
+    ),
+    "queue_components": Tool(
+        "Append a supported component recipe to an assembler. Returns a command ID and the "
+        "queue observation. Use the production queue and inventories to check actual delivery.",
+        {
+            "assembler_id": ENTITY, "component": IDENTIFIER,
+            "quantity": {"type": "integer", "minimum": 1, "maximum": 100_000},
+            "selection_revision": REVISION,
+        },
+        ("assembler_id", "component", "quantity", "selection_revision"), mutates_ship=True,
+    ),
+}
