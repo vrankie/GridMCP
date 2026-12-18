@@ -18,6 +18,9 @@ from ship_tools import ENTITY, TOOLS, InvalidArguments, validate_value
 
 VERSION = "3"
 MAX_INPUT = 16 * 1024
+# Long text (scripts, custom data) travels in parts that each fit a request record after XML escaping.
+CHUNK_BYTES = 12_000
+TEXT_TOOLS = {"write_program": ("program", "code"), "write_custom_data": ("custom_data", "text")}
 MAX_OUTPUT = 1024 * 1024
 STALE_MS = 3000
 ACK_WAIT_SECONDS = 2.5
@@ -222,6 +225,24 @@ class Snapshot:
         return -250 <= self.age_ms < STALE_MS
 
 
+def escaped_size(text):
+    return len(text.encode("utf-8")) + 4 * text.count("<") + 4 * text.count("&") + 3 * text.count(">")
+
+
+def split_text(text, budget=CHUNK_BYTES):
+    """Split text into parts whose XML-escaped UTF-8 size stays within the budget (always at least one part)."""
+    parts, current, size = [], [], 0
+    for character in text:
+        cost = escaped_size(character)
+        if current and size + cost > budget:
+            parts.append("".join(current))
+            current, size = [], 0
+        current.append(character)
+        size += cost
+    parts.append("".join(current))
+    return parts
+
+
 def write_record(path, root):
     content = ET.tostring(root, encoding="utf-8")
     if len(content) > MAX_INPUT:
@@ -413,7 +434,40 @@ class Bridge:
             raise BridgeError("no_selection", "Choose an authorized ship or station using list_ships and select_ship.")
         if (tool.mutates_ship or selection_action) and arguments["selection_revision"] != state.revision:
             raise BridgeError("selection_changed", "Read the current selection revision and try again.")
+        if action in TEXT_TOOLS:
+            return self._write_text(state, action, arguments)
+        if action == "set_property" and type(arguments["value"]) is float:
+            arguments = {**arguments, "value": repr(arguments["value"])}
         return self._exchange(state, action, arguments, tool.mutates_ship)
+
+    def _write_text(self, state, action, arguments):
+        """Stage long text in parts, then let the game write it to the block in one command."""
+        field, key = TEXT_TOOLS[action]
+        # XML parsers turn CR LF into LF, so send LF line breaks; C# code and custom data read the same.
+        text = arguments[key].replace("\r\n", "\n").replace("\r", "\n")
+        revision = arguments["selection_revision"]
+        upload = uuid.uuid4().hex
+        parts = split_text(text)
+        for index, part in enumerate(parts, 1):
+            if index > 1:
+                state = self._active()
+                self._reconcile(state, action)
+                if state.revision != revision:
+                    raise BridgeError("selection_changed", "The selection changed while the text was being sent.")
+            staged = self._exchange(state, "stage_text", {
+                "upload_id": upload, "part": index, "parts": len(parts), "text": part, "selection_revision": revision,
+            }, True)
+            if staged.get("status") != "accepted":
+                raise BridgeError("upload_failed", "The game did not accept a part of the text.", **staged)
+        state = self._active()
+        self._reconcile(state, action)
+        if state.revision != revision:
+            raise BridgeError("selection_changed", "The selection changed while the text was being sent.")
+        result = self._exchange(state, "write_text", {
+            "block_id": arguments["block_id"], "field": field, "upload_id": upload, "parts": len(parts),
+            "length": len(text.encode("utf-16-le")) // 2, "selection_revision": revision,
+        }, True)
+        return {**result, "parts": len(parts)}
 
     def _reconcile(self, state, action):
         previous = self._pending

@@ -10,7 +10,7 @@ The player starts and manages an agent in Codex or Claude Code. Each interface b
 - Keep the interface useful without an agent. Its terminal shows block counts, damage and energy reserves. Keep one setup prompt in the [README](../README.md). Link to the separate server repository for the build instructions. No in-game setup button.
 - Support GPT through OpenAI Codex and Claude through Claude Code with the same MCP tools. Other clients require separate tests. The game never starts a process, submits a prompt, calls a model or manages credentials.
 - **Distinguish a request from its outcome.** Settings, queues and transfers do change game state. Only request actions available to the player through legitimate ship systems. Never write the resulting resource totals, integrity, motion, ownership or world state directly. An API method being callable is insufficient reason to expose it.
-- **Direct piloting is outside the project scope.** There is no steering permission, manual input tool, custom flight controller, repeated control loop, attitude command, thrust or gyro override, teleportation or velocity setter. Native navigation is an optional, separately tested capability.
+- **Terminal control, like a programmable block.** The interface offers what the game's terminal and a programmable block offer: every terminal property and action of accessible blocks, including thrust and gyro overrides, and writing, compiling and running in-game scripts. The mod itself runs no flight controller, control loop, teleportation or velocity setter; continuous control belongs in a programmable block script, which the game runs under its own script rules. Native navigation is an optional, separately tested capability.
 - The companion responds to player requests. It has no unattended routines, scheduled jobs, autonomous goals or continuous production policies. A player can still use the game's own automation independently.
 
 ## Player experience
@@ -23,7 +23,7 @@ Show the selected grids, last contact, last request and result. Turning an inter
 
 ### Ship boundary
 
-Anchor selection to the interface grid. Include connected mechanical subgrids reached by rotors, hinges or pistons and apply the player's block access to observations and operations there. Test the [mechanical grid group](https://keensoftwarehouse.github.io/SpaceEngineersModAPI/api/VRage.Game.ModAPI.GridLinkTypeEnum.html) against actual constructions. Exclude other ships and stations reached through connectors, landing gear or magnetic plates.
+Anchor selection to the interface grid. Like a programmable block's terminal system, include the grids of its [logical grid group](https://keensoftwarehouse.github.io/SpaceEngineersModAPI/api/VRage.Game.ModAPI.GridLinkTypeEnum.html): subgrids reached by rotors, hinges or pistons and grids docked through a locked connector, when the player has access to the connection and the grid is unowned or owned by the player. Apply the player's block access to observations and operations there. Exclude grids held only by landing gear or magnetic plates. Test the group against actual constructions.
 
 On a split, the interface anchors the remaining candidate. On a merge or other membership change, update the selection revision and invalidate cached references and older requests. Keep one selected interface at a time. Check local player access on reads and immediately before execution. Calculate aggregates from accessible blocks. Decline an operation if a shared network makes ship-only sourcing or routing unverifiable.
 
@@ -32,7 +32,8 @@ On a split, the interface anchors the remaining candidate. On a merge or other m
 | Request | Allowed implementation | Refuse |
 | --- | --- | --- |
 | Inspect damage | Read construction progress and integrity, explain what needs work | Repair, weld, spawn or replace blocks |
-| Configure equipment | Set a reviewed terminal property such as a work light's enabled state | Arbitrary properties, raw terminal actions, script execution and indirect activation through timers or programmable blocks |
+| Configure and operate equipment | Set any terminal property or apply any terminal action of an accessible block, as the terminal offers it | Changes the terminal does not offer, such as ownership, integrity, inventory contents or block definitions |
+| Run scripts | Write, compile and run C# in-game scripts in an accessible programmable block, and set its custom data | Running scripts when the world disables them, or bypassing the game's script whitelist and instruction limits |
 | Produce components | Append an approved recipe to an accessible, compatible assembler in assembly mode | Grant output, supply missing inputs, change production speed, clear existing work or force completion |
 | Move cargo | Request a transfer of an existing stack between two permitted ship inventories using the game's conveyor checks | Set totals, add or delete items, ignore capacity, bypass filters or reach a docked inventory |
 | Navigate, if supported | Submit a requested GPS destination to installed native AI blocks | Direct flight control, inventing missing equipment, taking over existing tasks or using a custom controller as fallback |
@@ -107,10 +108,16 @@ Request and result envelopes include protocol version, session, client, interfac
 | `select_ship` | Select or switch to an enabled interface using the displayed ID and current revision |
 | `get_ship_status` | Ship selection, freshness, damage, energy and observed motion |
 | `list_blocks` | Filter by grid, type, group, name or damage. Default page size 50. |
-| `get_block` | Current state, supported settings, inventory summaries and limitations |
+| `get_block` | Current state, inventory summaries and groups |
+| `get_block_controls` | Every terminal property with type, value and range, and every terminal action |
 | `list_inventory` | Page through accessible stacks with exact amounts and units |
 | `get_production_queue` | Show the current assembler queue and observed activity |
-| `set_property` | Change a reviewed property on explicit block IDs and report the observed result |
+| `set_property` | Set any Boolean, Single, Int64, Color or StringBuilder terminal property on explicit block IDs and report the value read back |
+| `apply_action` | Apply a terminal action to explicit block IDs and report whether the game applied it |
+| `read_program` | A programmable block's script, custom data, running state and detailed info |
+| `write_program` | Place a script in a programmable block and compile it; long scripts travel in parts |
+| `write_custom_data` | Replace a block's custom data |
+| `run_program` | Run a programmable block's script with an argument and return its output |
 | `queue_components` | Submit an append-only assembler order |
 | `transfer_items` | Request one conveyor transfer between specified ship inventories after Survival validation |
 | `request_ai_destination` | Optional proposal for installed game AI, advertised only after successful validation |
@@ -126,7 +133,7 @@ Example request to `queue_components` and its immediate response:
 {"command_id":"42","status":"accepted","requested_units":20,"run_count":20,"delivery":"unverified"}
 ```
 
-Before executing, the mod checks the interface, scope, player access, target identity, expiry and relevant game state. Return each target's observed result. An enabled lamp without power may still report working as false. The tool surface uses typed operations.
+Before executing, the mod checks the interface, scope, player access, target identity, expiry and relevant game state. Return each target's observed result. An enabled lamp without power may still report working as false. A written script reports whether it compiled; the game does not pass compiler messages to mods, only to its in-game editor. A run reports the script's Echo output in the block's detailed info. The tool surface uses typed operations.
 
 ## Open-source server distribution
 

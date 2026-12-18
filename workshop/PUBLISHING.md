@@ -13,7 +13,7 @@ GridMCP is published from the game, as a local mod in `%APPDATA%\SpaceEngineers\
 ## Before publishing
 
 1. Players get the adapter (`server/`) from the GitHub release; `description.bbcode` links to https://github.com/vrankie/GridMCP/releases/latest. For a new adapter version run `./tools/Build-AdapterRelease.ps1 -Version <vX.Y.Z>` and attach the zip to a new release.
-2. Run the checks from the [README](../README.md) and build the upload folder:
+2. Run the checks from the [developer documentation](../docs/ontwikkeling.md#run-automated-checks) and build the upload folder:
 
    ```powershell
    ./tools/Build-WorkshopMod.ps1
@@ -26,7 +26,7 @@ GridMCP is published from the game, as a local mod in `%APPDATA%\SpaceEngineers\
    ./tools/Build-WorkshopMod.ps1 -Install
    ```
 
-4. Test it once more as `GridMCP` in an offline world: block in the G menu, icon, F on the screen, On/Off, catalog via `tools/test_live.py`. The storage folder of this local copy differs from the test mod's, so point the adapter's `storage_path` at the folder that contains `state-a.xml` after loading.
+4. Test it once more as `GridMCP` in an offline world: block in the G menu, icon, K on the screen, On/Off, catalog via `tools/test_live.py`. The storage folder of this local copy differs from the test mod's, so point the adapter's `storage_path` at the folder that contains `state-a.xml` after loading.
 
 ## Publish
 

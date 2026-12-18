@@ -318,10 +318,16 @@ namespace SEShipMcp
                 case "get_block":
                 case "list_inventory":
                 case "get_production_queue":
+                case "get_block_controls":
+                case "read_program":
                     return _ship.Read(request.Action, request.Arguments, _scope);
                 case "get_command_status":
                     return CommandStatus(request.Arguments);
                 case "set_property":
+                case "apply_action":
+                case "stage_text":
+                case "write_text":
+                case "run_program":
                 case "queue_components":
                 case "transfer_items":
                     return RunCommand(request);

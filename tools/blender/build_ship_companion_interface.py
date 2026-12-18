@@ -33,6 +33,8 @@ from mathutils import Matrix, Vector
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 OUT_DIR = os.path.abspath(argv[0] if argv else os.path.join(os.getcwd(), "ShipCompanionInterface"))
 RENDER = "--render" in argv
+# Keep the parts as separate objects (for tools/blender/check_zfighting.py); the export needs them merged.
+MERGE = "--no-merge" not in argv
 os.makedirs(OUT_DIR, exist_ok=True)
 
 # --------------------------------------------------------------------------------------
@@ -47,6 +49,9 @@ MAT_SPECS = {
     "Rubber": dict(color=(0.025, 0.025, 0.025), metal=0.0, rough=0.8),
     "BlackMattePlastic": dict(color=(0.03, 0.03, 0.032), metal=0.0, rough=0.65),
     "PaintedMetal_VeryDark": dict(color=(0.035, 0.037, 0.04), metal=0.6, rough=0.38),
+    # Only the screen glass uses this one: the game highlights a section's whole material part, so the
+    # highlighted screen must not share its material with other geometry (Keen does the same).
+    "PaintedMetalScratched_VeryDark": dict(color=(0.03, 0.032, 0.036), metal=0.6, rough=0.3),
     "BlackMetal": dict(color=(0.13, 0.135, 0.14), metal=0.85, rough=0.32),
     "Emissive": dict(color=(0.1, 1.0, 0.35), metal=0.0, rough=0.3, emit=6.0),
 }
@@ -103,12 +108,29 @@ def bevel_all(bm, width, segments=1):
     )
 
 
+def signed_volume(bm):
+    volume = 0.0
+    for face in bm.faces:
+        v = [loop.vert.co for loop in face.loops]
+        for i in range(1, len(v) - 1):
+            volume += v[0].dot(v[i].cross(v[i + 1])) / 6
+    return volume
+
+
+def orient_outward(bm):
+    """recalc_face_normals can leave a closed part inside out; Space Engineers draws only front faces,
+    so check the enclosed volume and flip the part when it is negative."""
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    if all(edge.is_manifold for edge in bm.edges) and signed_volume(bm) < 0:
+        bmesh.ops.reverse_faces(bm, faces=list(bm.faces))
+
+
 def finish(name, bm, mat, coll, bevel=0.0, matrix=None, segments=1):
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     bevel_all(bm, bevel, segments)
     if matrix is not None:
         bm.transform(matrix)
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    orient_outward(bm)
     box_uv(bm)
     me = bpy.data.meshes.new(name)
     bm.to_mesh(me)
@@ -322,36 +344,40 @@ def cable(name, points, radius, mat, coll, frame):
     return finish(name, bm, mat, coll)
 
 
-def bolt(name, x, y, coll, frame, r=0.022, top=0.0):
-    return cylinder(name, r, 0.02, (x, y, top - 0.01), "Metal_Dull", coll, segs=6, bevel=0.005, frame=frame)
+def bolt(name, x, y, coll, frame, r=0.022, surface=-0.004, lift=0.004):
+    """Hex bolt whose head stands `lift` proud of the surface it sits on, so the two never share a plane."""
+    depth = 0.02 if r > 0.01 else 0.008
+    top = surface + lift
+    return cylinder(name, r, depth, (x, y, top - depth / 2), "Metal_Dull", coll, segs=6,
+                    bevel=min(0.005, r * 0.3), frame=frame)
 
 
 def side_face(p, fr, coll):
     """Paintable side: two panels with a seam, a raised plate, a small vent and a light strip."""
-    box(f"{p}PanelLow", (1.74, 0.9, 0.06), (0, -0.62, -0.045), "PaintedMetal_Colorable", coll, 0.012, fr)
-    box(f"{p}PanelUp", (1.74, 1.2, 0.06), (0, 0.47, -0.045), "PaintedMetal_Colorable", coll, 0.012, fr)
-    box(f"{p}Raised", (1.2, 0.86, 0.03), (0, 0.5, -0.015), "PaintedMetal_Colorable", coll, 0.02, fr, segments=2)
+    box(f"{p}PanelLow", (1.736, 0.896, 0.06), (0, -0.62, -0.045), "PaintedMetal_Colorable", coll, 0.012, fr)
+    box(f"{p}PanelUp", (1.736, 1.196, 0.06), (0, 0.468, -0.045), "PaintedMetal_Colorable", coll, 0.012, fr)
+    box(f"{p}Raised", (1.2, 0.86, 0.026), (0, 0.5, -0.017), "PaintedMetal_Colorable", coll, 0.02, fr, segments=2)
     box(f"{p}VentInset", (1.0, 0.16, 0.01), (0, -0.45, -0.011), "PaintedMetal_Darker", coll, 0.003, fr)
     for k in range(5):
         box(f"{p}VentSlat{k}", (0.96, 0.018, 0.012), (0, -0.51 + 0.03 * k, -0.006), "BlackMetal", coll, 0.004, fr)
-    box(f"{p}Light", (0.4, 0.022, 0.006), (0, 1.0, -0.012), "Emissive", coll, 0, fr)
+    box(f"{p}Light", (0.4, 0.022, 0.006), (0, 1.0, -0.011), "Emissive", coll, 0, fr)
     for i, (x, y) in enumerate([(-0.8, -1.0), (0.8, -1.0), (-0.8, -0.24), (0.8, -0.24),
                                 (-0.54, 0.13), (0.54, 0.13), (-0.54, 0.87), (0.54, 0.87)]):
-        bolt(f"{p}Bolt{i}", x, y, coll, fr, top=0.0 if abs(x) < 0.6 else -0.015)
+        bolt(f"{p}Bolt{i}", x, y, coll, fr, surface=-0.004 if abs(x) < 0.6 else -0.015)
 
 
 def cap_face(p, fr, coll):
     """Top or bottom: four plates around a central service hatch."""
     for i, (sx, sy) in enumerate([(-1, -1), (1, -1), (-1, 1), (1, 1)]):
-        box(f"{p}Plate{i}", (1.05, 1.05, 0.06), (sx * 0.545, sy * 0.545, -0.045), "PaintedMetal_Colorable",
+        box(f"{p}Plate{i}", (1.042, 1.042, 0.06), (sx * 0.545, sy * 0.545, -0.045), "PaintedMetal_Colorable",
             coll, 0.012, fr)
-        bolt(f"{p}Bolt{i}", sx * 0.95, sy * 0.95, coll, fr, top=-0.015)
-    cylinder(f"{p}Hatch", 0.3, 0.03, (0, 0, -0.03), "PaintedMetal_Darker", coll, segs=32, bevel=0.01, frame=fr)
-    cylinder(f"{p}HatchLid", 0.22, 0.02, (0, 0, -0.01), "PaintedMetal_Colorable", coll, segs=32, bevel=0.006,
+        bolt(f"{p}Bolt{i}", sx * 0.95, sy * 0.95, coll, fr, surface=-0.015)
+    cylinder(f"{p}Hatch", 0.3, 0.032, (0, 0, -0.024), "PaintedMetal_Darker", coll, segs=32, bevel=0.01, frame=fr)
+    cylinder(f"{p}HatchLid", 0.22, 0.008, (0, 0, -0.006), "PaintedMetal_Colorable", coll, segs=32, bevel=0.003,
              frame=fr)
     for k in range(6):
         a = k * math.pi / 3
-        bolt(f"{p}HatchBolt{k}", 0.26 * math.cos(a), 0.26 * math.sin(a), coll, fr, r=0.014, top=-0.012)
+        bolt(f"{p}HatchBolt{k}", 0.26 * math.cos(a), 0.26 * math.sin(a), coll, fr, r=0.014, surface=-0.008)
 
 
 def front_face(fr, coll):
@@ -363,45 +389,47 @@ def front_face(fr, coll):
 
     # Face plate, bezel and bay walls
     ring_poly("FacePlate", edge, bezel_out, -0.075, -0.015, "PaintedMetal_Colorable", coll, fr, 0.01)
-    ring_poly("Bezel", bezel_out, opening, -0.065, 0.0, "PaintedMetal_Darker", coll, fr, 0.012)
-    ring_poly("BayWall", octagon(0, cy, 0.59, 0.615, 0.17), opening, -0.30, -0.05, "BlackMetal", coll, fr)
+    ring_poly("Bezel", bezel_out, opening, -0.065, -0.004, "PaintedMetal_Darker", coll, fr, 0.012)
+    # The bay wall sits 1 cm behind the bezel's inner edge, so their walls never share a plane.
+    ring_poly("BayWall", octagon(0, cy, 0.60, 0.625, 0.173), octagon(0, cy, 0.56, 0.585, 0.163), -0.30, -0.05,
+              "BlackMetal", coll, fr)
     for i, (x, y) in enumerate(opening):
         nx, ny = opening[(i + 1) % 8]
         mx, my = (x + nx) / 2, (y + ny) / 2
         if i % 2 == 1:  # diagonal edges: bolts on the bezel
             d = Vector((mx, my - cy)).normalized() * 0.08
-            bolt(f"BezelBolt{i}", mx + d.x, my + d.y, coll, fr, r=0.018)
+            bolt(f"BezelBolt{i}", mx + d.x, my + d.y, coll, fr, r=0.018, surface=-0.004)
 
     # Header: raised plate with vent holes and a hazard stripe
-    box("Header", (1.1, 0.34, 0.03), (0, 0.84, -0.03), "PaintedMetal_Colorable", coll, 0.015, fr, segments=2)
+    box("Header", (1.1, 0.34, 0.034), (0, 0.84, -0.023), "PaintedMetal_Colorable", coll, 0.015, fr, segments=2)
     for r in range(3):
         for c in range(15):
-            cylinder(f"VentHole{r}_{c}", 0.011, 0.004, (-0.35 + c * 0.05 + (r % 2) * 0.025, 0.95 - r * 0.04, -0.001),
+            cylinder(f"VentHole{r}_{c}", 0.011, 0.004, (-0.35 + c * 0.05 + (r % 2) * 0.025, 0.95 - r * 0.04, -0.004),
                      "PaintedMetal_VeryDark", coll, segs=8, frame=fr)
-    box("HazardBase", (0.62, 0.06, 0.006), (0, 0.75, -0.001), "PaintedMetal_Yellow", coll, 0, fr)
+    box("HazardBase", (0.62, 0.06, 0.004), (0, 0.75, -0.005), "PaintedMetal_Yellow", coll, 0, fr)
     for k in range(8):
         x0 = -0.27 + k * 0.07
         poly_prism(f"HazardStripe{k}", [(x0, 0.722), (x0 + 0.035, 0.722), (x0 + 0.06, 0.778), (x0 + 0.025, 0.778)],
-                   0.0, 0.003, "PaintedMetal_VeryDark", coll, fr)
+                   -0.004, -0.001, "PaintedMetal_VeryDark", coll, fr)
     for sx in (-1, 1):
-        box(f"Latch{sx}", (0.12, 0.12, 0.05), (sx * 0.32, 0.64, -0.03), "PaintedMetal_Darker", coll, 0.012, fr)
-        box(f"LatchTab{sx}", (0.07, 0.035, 0.01), (sx * 0.32, 0.6, -0.003), "PaintedMetal_Yellow", coll, 0.003, fr)
+        box(f"Latch{sx}", (0.12, 0.12, 0.047), (sx * 0.32, 0.64, -0.0315), "PaintedMetal_Darker", coll, 0.012, fr)
+        box(f"LatchTab{sx}", (0.07, 0.035, 0.008), (sx * 0.32, 0.6, -0.005), "PaintedMetal_Yellow", coll, 0.002, fr)
 
     # Side strips beside the bezel
     for sx in (-1, 1):
-        box(f"SideRib{sx}", (0.1, 1.1, 0.03), (sx * 0.8, -0.12, -0.03), "PaintedMetal_Colorable", coll, 0.015, fr,
+        box(f"SideRib{sx}", (0.1, 1.1, 0.034), (sx * 0.8, -0.12, -0.023), "PaintedMetal_Colorable", coll, 0.015, fr,
             segments=2)
         for k, y in enumerate((-0.6, -0.12, 0.36)):
-            bolt(f"SideRibBolt{sx}_{k}", sx * 0.8, y, coll, fr, r=0.016)
+            bolt(f"SideRibBolt{sx}_{k}", sx * 0.8, y, coll, fr, r=0.016, surface=-0.006)
         for k in range(3):
-            box(f"SideLed{sx}_{k}", (0.03, 0.018, 0.004), (sx * 0.8, 0.5 - 0.035 * k, -0.002), "Emissive", coll, 0, fr)
+            box(f"SideLed{sx}_{k}", (0.03, 0.018, 0.005), (sx * 0.8, 0.5 - 0.035 * k, -0.0055), "Emissive", coll, 0, fr)
 
     # Kick strip: status light bars in dark slots
     for sx in (-1, 1):
         box(f"KickSlot{sx}", (0.42, 0.08, 0.012), (sx * 0.38, -0.975, -0.012), "PaintedMetal_Darker", coll, 0.004, fr)
         box(f"KickLight{sx}", (0.38, 0.04, 0.006), (sx * 0.38, -0.975, -0.004), "Emissive", coll, 0, fr)
     for i, (x, y) in enumerate([(-0.8, -1.0), (0.8, -1.0), (-0.8, 1.0), (0.8, 1.0)]):
-        bolt(f"FaceBolt{i}", x, y, coll, fr, top=-0.015)
+        bolt(f"FaceBolt{i}", x, y, coll, fr, surface=-0.015)
 
     # Inside the bay: pistons and a cross pipe
     for sx in (-1, 1):
@@ -410,7 +438,7 @@ def front_face(fr, coll):
         cylinder(f"PistonSleeve{sx}", 0.035, 0.32, (x, -0.48, -0.22), "BlackMetal", coll, axis="Y", segs=12,
                  bevel=0.006, frame=fr)
         for k, y in enumerate((-0.64, 0.27)):
-            box(f"PistonMount{sx}_{k}", (0.07, 0.06, 0.12), (x, y, -0.24), "PaintedMetal_Darker", coll, 0.01, fr)
+            box(f"PistonMount{sx}_{k}", (0.07, 0.06, 0.115), (x, y, -0.2375), "PaintedMetal_Darker", coll, 0.01, fr)
     cylinder("BayPipe", 0.028, 1.06, (0, 0.38, -0.25), "BlackMetal", coll, axis="X", segs=12, frame=fr)
     for x in (-0.2, 0.2):
         ring(f"BayPipeClamp{x:+.1f}", 0.036, 0.026, 0.03, (0, 0, 0), "PaintedMetal_Darker", coll, segs=12,
@@ -422,14 +450,16 @@ def front_face(fr, coll):
     poly_prism("ModuleFace", octagon(0, mcy, 0.37, 0.43, 0.085), -0.16, -0.15, "BlackMetal", coll, fr, 0.004)
     sy = 0.05
     cylinder("ScreenBezel", 0.25, 0.03, (0, sy, -0.135), "PaintedMetal_Darker", coll, segs=40, bevel=0.008, frame=fr)
-    ring("ScreenRing", 0.238, 0.212, 0.008, (0, sy, -0.118), "Emissive", coll, segs=40, frame=fr)
-    cylinder("ScreenGlass", 0.21, 0.01, (0, sy, -0.125), "PaintedMetal_VeryDark", coll, segs=40, frame=fr)
-    ring("UI_Ring", 0.14, 0.128, 0.002, (0, sy, -0.119), "Emissive", coll, segs=40, frame=fr)
-    ring("UI_Inner", 0.075, 0.066, 0.002, (0, sy, -0.119), "Emissive", coll, segs=32, frame=fr)
-    cylinder("UI_Dot", 0.028, 0.002, (0, sy, -0.119), "Emissive", coll, segs=16, frame=fr)
+    ring("ScreenRing", 0.238, 0.212, 0.01, (0, sy, -0.117), "Emissive", coll, segs=40, frame=fr)
+    # "_section" in the name makes MwmBuilder keep the mesh as a section the game can highlight.
+    cylinder("ScreenGlass_section_1", 0.21, 0.006, (0, sy, -0.119), "PaintedMetalScratched_VeryDark", coll, segs=40,
+             frame=fr)
+    ring("UI_Ring", 0.14, 0.128, 0.002, (0, sy, -0.114), "Emissive", coll, segs=40, frame=fr)
+    ring("UI_Inner", 0.075, 0.066, 0.002, (0, sy, -0.114), "Emissive", coll, segs=32, frame=fr)
+    cylinder("UI_Dot", 0.028, 0.002, (0, sy, -0.114), "Emissive", coll, segs=16, frame=fr)
     for k in range(4):
         a = k * math.pi / 2 + math.pi / 4
-        m = fr @ Matrix.Translation((0.17 * math.cos(a), sy + 0.17 * math.sin(a), -0.119)) @ \
+        m = fr @ Matrix.Translation((0.17 * math.cos(a), sy + 0.17 * math.sin(a), -0.114)) @ \
             Matrix.Rotation(a, 4, "Z")
         box(f"UI_Tick{k}", (0.04, 0.008, 0.002), (0, 0, 0), "Emissive", coll, 0, m)
     for k in range(4):  # status LEDs left of the screen
@@ -453,8 +483,9 @@ def front_face(fr, coll):
                             (xe, -0.5, -0.13)],
               0.008, "Rubber" if k != 1 else "BlackMetal", coll, fr)
 
-    # Terminal interaction volume over the bay opening
-    return fr @ Matrix.Translation((0, cy, -0.15)) @ Matrix.Diagonal((1.1, 1.15, 0.28, 1.0))
+    # Terminal interaction volume: a box that stays inside the octagonal bay opening (the game draws it only
+    # when it cannot find the highlight section).
+    return fr @ Matrix.Translation((0, cy, -0.15)) @ Matrix.Diagonal((0.92, 0.97, 0.28, 1.0))
 
 
 def build_large(reuse=None):
@@ -483,7 +514,7 @@ def build_large(reuse=None):
                 bolt(f"PillarBolt{tag}{z:+.1f}", 0, 0, main,
                      Matrix.Translation((sx * (H - c / 2 - 0.005), sy * (H - c / 2 - 0.005), z)) @
                      Matrix.Rotation(math.atan2(sy, sx) - math.pi / 2, 4, "Z") @
-                     Matrix.Rotation(-math.pi / 2, 4, "X"), r=0.018, top=0.0)
+                     Matrix.Rotation(-math.pi / 2, 4, "X"), r=0.018, surface=-0.004)
 
     # Horizontal edge rails
     L = 2 * a
@@ -505,7 +536,7 @@ def build_large(reuse=None):
     # Collision: the whole cell
     box("Col_Cube", (2.5, 2.5, 2.5), (0, 0, 0), "BlackMetal", colc)
 
-    add_empty("dummy_detector_terminal_1", main, term, highlight="ScreenGlass")
+    add_empty("dummy_detector_terminal_1", main, term, highlight="ScreenGlass_section_1")
     return scene
 
 
@@ -517,24 +548,24 @@ HS = 0.25  # half of the small grid cell
 
 def small_side(p, fr, coll):
     """Paintable side: one panel with a raised plate, a small vent and two bolts."""
-    box(f"{p}Panel", (0.34, 0.41, 0.016), (0, 0, -0.013), "PaintedMetal_Colorable", coll, 0.004, fr)
-    box(f"{p}Raised", (0.22, 0.17, 0.008), (0, 0.07, -0.004), "PaintedMetal_Colorable", coll, 0.004, fr,
+    box(f"{p}Panel", (0.336, 0.406, 0.016), (0, 0, -0.013), "PaintedMetal_Colorable", coll, 0.004, fr)
+    box(f"{p}Raised", (0.22, 0.17, 0.007), (0, 0.07, -0.0055), "PaintedMetal_Colorable", coll, 0.003, fr,
         segments=2)
     box(f"{p}VentInset", (0.18, 0.05, 0.004), (0, -0.11, -0.0045), "PaintedMetal_Darker", coll, 0.001, fr)
     for k in range(3):
         box(f"{p}VentSlat{k}", (0.17, 0.007, 0.004), (0, -0.125 + 0.015 * k, -0.002), "BlackMetal", coll, 0.0015,
             fr)
-    box(f"{p}Light", (0.08, 0.006, 0.002), (0, 0.18, -0.004), "Emissive", coll, 0, fr)
+    box(f"{p}Light", (0.08, 0.006, 0.004), (0, 0.18, -0.004), "Emissive", coll, 0, fr)
     for i, (x, y) in enumerate([(-0.145, -0.18), (0.145, -0.18), (-0.145, 0.18), (0.145, 0.18)]):
-        bolt(f"{p}Bolt{i}", x, y, coll, fr, r=0.007, top=-0.005)
+        bolt(f"{p}Bolt{i}", x, y, coll, fr, r=0.007, surface=-0.005, lift=0.002)
 
 
 def small_cap(p, fr, coll):
     for i, (sx, sy) in enumerate([(-1, -1), (1, -1), (-1, 1), (1, 1)]):
-        box(f"{p}Plate{i}", (0.2, 0.2, 0.016), (sx * 0.104, sy * 0.104, -0.013), "PaintedMetal_Colorable",
+        box(f"{p}Plate{i}", (0.196, 0.196, 0.016), (sx * 0.104, sy * 0.104, -0.013), "PaintedMetal_Colorable",
             coll, 0.004, fr)
     cylinder(f"{p}Hatch", 0.06, 0.01, (0, 0, -0.007), "PaintedMetal_Darker", coll, segs=24, bevel=0.002, frame=fr)
-    cylinder(f"{p}HatchLid", 0.045, 0.006, (0, 0, -0.003), "PaintedMetal_Colorable", coll, segs=24, bevel=0.0015,
+    cylinder(f"{p}HatchLid", 0.045, 0.003, (0, 0, -0.0005), "PaintedMetal_Colorable", coll, segs=24, bevel=0.001,
              frame=fr)
 
 
@@ -545,18 +576,19 @@ def small_front(fr, coll):
     edge = octagon(0, 0, 0.17, 0.205, 0.004)
     ring_poly("FacePlate", edge, bezel_out, -0.021, -0.005, "PaintedMetal_Colorable", coll, fr, 0.003)
     ring_poly("Bezel", bezel_out, opening, -0.02, 0.0, "PaintedMetal_Darker", coll, fr, 0.004)
-    ring_poly("BayWall", octagon(0, cy, 0.125, 0.135, 0.038), opening, -0.07, -0.015, "BlackMetal", coll, fr)
+    ring_poly("BayWall", octagon(0, cy, 0.13, 0.14, 0.04), octagon(0, cy, 0.12, 0.13, 0.036), -0.07, -0.015,
+              "BlackMetal", coll, fr)
 
     # Header: vent holes and hazard stripe; kick strip: status light bars
     for r in range(2):
         for c in range(9):
             cylinder(f"VentHole{r}_{c}", 0.0035, 0.002, (-0.064 + c * 0.016 + (r % 2) * 0.008, 0.19 - r * 0.012,
                                                          -0.004), "PaintedMetal_VeryDark", coll, segs=6, frame=fr)
-    box("HazardBase", (0.13, 0.014, 0.002), (0, 0.158, -0.004), "PaintedMetal_Yellow", coll, 0, fr)
+    box("HazardBase", (0.13, 0.014, 0.003), (0, 0.158, -0.0045), "PaintedMetal_Yellow", coll, 0, fr)
     for k in range(6):
         x0 = -0.058 + k * 0.02
-        poly_prism(f"HazardStripe{k}", [(x0, 0.151), (x0 + 0.01, 0.151), (x0 + 0.017, 0.165), (x0 + 0.007, 0.165)],
-                   -0.003, -0.002, "PaintedMetal_VeryDark", coll, fr)
+        poly_prism(f"HazardStripe{k}", [(x0, 0.152), (x0 + 0.01, 0.152), (x0 + 0.017, 0.164), (x0 + 0.007, 0.164)],
+                   -0.004, -0.001, "PaintedMetal_VeryDark", coll, fr)
     for sx in (-1, 1):
         box(f"KickSlot{sx}", (0.1, 0.018, 0.004), (sx * 0.075, -0.192, -0.004), "PaintedMetal_Darker", coll, 0.001,
             fr)
@@ -570,22 +602,23 @@ def small_front(fr, coll):
     poly_prism("Module", octagon(0, mcy, 0.1, 0.11, 0.028), -0.07, -0.045, "PaintedMetal_Darker", coll, fr, 0.003)
     sy = cy + 0.025
     cylinder("ScreenBezel", 0.06, 0.008, (0, sy, -0.041), "PaintedMetal_Darker", coll, segs=32, bevel=0.002, frame=fr)
-    ring("ScreenRing", 0.057, 0.05, 0.003, (0, sy, -0.0365), "Emissive", coll, segs=32, frame=fr)
-    cylinder("SmallScreenGlass", 0.05, 0.003, (0, sy, -0.0385), "PaintedMetal_VeryDark", coll, segs=32, frame=fr)
-    ring("UI_Ring", 0.033, 0.029, 0.001, (0, sy, -0.0365), "Emissive", coll, segs=32, frame=fr)
-    cylinder("UI_Dot", 0.009, 0.001, (0, sy, -0.0365), "Emissive", coll, segs=12, frame=fr)
+    ring("ScreenRing", 0.057, 0.05, 0.004, (0, sy, -0.036), "Emissive", coll, segs=32, frame=fr)
+    cylinder("SmallScreenGlass_section_2", 0.05, 0.003, (0, sy, -0.0365), "PaintedMetalScratched_VeryDark", coll,
+             segs=32, frame=fr)
+    ring("UI_Ring", 0.033, 0.029, 0.002, (0, sy, -0.034), "Emissive", coll, segs=32, frame=fr)
+    cylinder("UI_Dot", 0.009, 0.002, (0, sy, -0.034), "Emissive", coll, segs=12, frame=fr)
     for k in range(3):
         box(f"ModuleLed{k}", (0.008, 0.006, 0.002), (-0.078, sy + 0.02 - 0.014 * k, -0.044), "Emissive", coll, 0,
             fr)
         box(f"ModuleButton{k}", (0.009, 0.008, 0.004), (0.078, sy + 0.02 - 0.014 * k, -0.043), "Rubber", coll,
             0.001, fr)
-    box("KeypadPlate", (0.07, 0.03, 0.003), (0.03, -0.09, -0.0435), "BlackMetal", coll, 0.001, fr)
+    box("KeypadPlate", (0.07, 0.03, 0.004), (0.03, -0.09, -0.042), "BlackMetal", coll, 0.001, fr)
     for c in range(4):
         box(f"Key{c}", (0.013, 0.012, 0.004), (0.008 + c * 0.0155, -0.09, -0.041), "BlackMattePlastic", coll,
             0.0012, fr)
-    box("WarnPlate", (0.04, 0.012, 0.002), (-0.045, -0.09, -0.044), "PaintedMetal_Yellow", coll, 0.0005, fr)
+    box("WarnPlate", (0.04, 0.012, 0.003), (-0.045, -0.09, -0.0425), "PaintedMetal_Yellow", coll, 0.0005, fr)
 
-    return fr @ Matrix.Translation((0, cy, -0.04)) @ Matrix.Diagonal((0.23, 0.25, 0.075, 1.0))
+    return fr @ Matrix.Translation((0, cy, -0.04)) @ Matrix.Diagonal((0.185, 0.205, 0.075, 1.0))
 
 
 def build_small():
@@ -625,7 +658,7 @@ def build_small():
     box("Col_Cube", (0.5, 0.5, 0.5), (0, 0, 0), "BlackMetal", colc)
 
     # Object names are unique per .blend file; any "detector_terminal_<n>" opens the terminal.
-    add_empty("dummy_detector_terminal_2", main, term, highlight="SmallScreenGlass")
+    add_empty("dummy_detector_terminal_2", main, term, highlight="SmallScreenGlass_section_2")
     return scene
 
 
@@ -750,7 +783,8 @@ def main():
     small = build_small()
 
     for scene in (large, small):
-        merge_main(scene)
+        if MERGE:
+            merge_main(scene)
         for c in scene.collection.children:
             if c.name.startswith("Collision"):
                 for o in c.objects:

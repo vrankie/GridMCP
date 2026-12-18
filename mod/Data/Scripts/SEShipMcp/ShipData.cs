@@ -59,6 +59,7 @@ namespace SEShipMcp
             }
             watched.Clear();
             ClearIndex();
+            ClearUploads();
         }
 
         public void ClearCursors()
@@ -250,6 +251,12 @@ namespace SEShipMcp
                 case "get_production_queue":
                     CheckArgs(args, "assembler_id");
                     return QueueStatus(FindAssembler(ReadString(args, "assembler_id", 20), scope));
+                case "get_block_controls":
+                    CheckArgs(args, "block_id");
+                    return BlockControls(FindBlock(ReadString(args, "block_id", 128), scope), scope);
+                case "read_program":
+                    CheckArgs(args, "block_id");
+                    return ReadProgram(FindBlock(ReadString(args, "block_id", 128), scope), scope);
                 default:
                     throw Error("unsupported_operation", "Unknown inspection operation.");
             }
@@ -486,13 +493,11 @@ namespace SEShipMcp
             }
             data["inventories"] = inventories;
             data["groups"] = BlockGroups(entry.Grid, terminal);
-            bool reviewed = IsReviewedLight(light);
-            var property = reviewed ? terminal.GetProperty("OnOff") : null;
-            data["settings"] = property == null ? new object[0] : new object[] {
-                Data("key", "enabled", "terminal_property", property.Id, "type", "boolean",
-                    "access", "write", "value", light.Enabled)
-            };
-            data["limitations"] = property != null ? new string[0] : new[] { "no_reviewed_settings_for_definition" };
+            var program = terminal as IMyProgrammableBlock;
+            if (program != null)
+                data["programmable_block"] = Data("running", program.IsRunning, "scripts_enabled", ScriptsEnabled(),
+                    "code_length", (program.ProgramData ?? "").Length);
+            data["controls"] = "Use get_block_controls for every terminal property and action of this block.";
             return data;
         }
 

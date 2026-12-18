@@ -18,6 +18,13 @@ INDEX = {"type": "integer", "minimum": 0, "maximum": 31, "default": 0}
 PAGE_SIZE = {"type": "integer", "minimum": 1, "maximum": 100, "default": 50}
 REVISION = {"type": "integer", "minimum": 1, "maximum": 2**53 - 1}
 BOOL = {"type": "boolean"}
+CONTROL = {"type": "string", "pattern": r"^[A-Za-z0-9_.-]{1,64}$"}
+TARGETS = {"type": "array", "items": ENTITY, "minItems": 1, "maxItems": 10, "uniqueItems": True}
+# Multi-line text: scripts, custom data, LCD text and arguments may contain line breaks and tabs.
+CODE = {"type": "string", "minLength": 0, "maxLength": 100_000, "multiline": True}
+CUSTOM_DATA = {"type": "string", "minLength": 0, "maxLength": 64_000, "multiline": True}
+ARGUMENT = {"type": "string", "minLength": 0, "maxLength": 4096, "multiline": True, "default": ""}
+VALUE = {"type": ["boolean", "number", "string"], "maxLength": 4000, "multiline": True}
 
 
 @dataclass(frozen=True)
@@ -36,7 +43,11 @@ class Tool:
             "description": self.description,
             "inputSchema": {
                 "type": "object",
-                "properties": self.fields,
+                # "multiline" is an internal validation flag, not part of the published JSON Schema.
+                "properties": {
+                    field: {key: value for key, value in schema.items() if key != "multiline"}
+                    for field, schema in self.fields.items()
+                },
                 "required": list(self.required),
                 "additionalProperties": False,
             },
@@ -63,15 +74,19 @@ class Tool:
 
 
 def validate_value(field, value, schema):
-    expected = {"string": str, "integer": int, "boolean": bool, "array": list}
-    if type(value) is not expected[schema["type"]]:
+    expected = {"string": (str,), "integer": (int,), "boolean": (bool,), "array": (list,), "number": (int, float)}
+    kinds = schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
+    if not any(type(value) in expected[kind] for kind in kinds):
         raise InvalidArguments(f"{field} has the wrong type")
+    if type(value) is float and (value != value or value in (float("inf"), float("-inf"))):
+        raise InvalidArguments(f"{field} must be a finite number")
     if "enum" in schema and value not in schema["enum"]:
         raise InvalidArguments(f"{field} has an unsupported value")
     if isinstance(value, str):
         if not schema.get("minLength", 0) <= len(value) <= schema.get("maxLength", 256):
             raise InvalidArguments(f"{field} has the wrong length")
-        if any(ord(character) < 32 or ord(character) in (127, 0xFFFE, 0xFFFF)
+        layout = (9, 10, 13) if schema.get("multiline") else ()
+        if any(ord(character) < 32 and ord(character) not in layout or ord(character) in (127, 0xFFFE, 0xFFFF)
                or 0xD800 <= ord(character) <= 0xDFFF
                for character in value):
             raise InvalidArguments(f"{field} contains an unsupported character")
@@ -81,7 +96,7 @@ def validate_value(field, value, schema):
             raise InvalidArguments(f"{field} is outside the entity ID range")
         if schema is COMMAND and int(value) >= 2**63:
             raise InvalidArguments(f"{field} is outside the command ID range")
-    if type(value) is int and not schema["minimum"] <= value <= schema["maximum"]:
+    if type(value) is int and "minimum" in schema and not schema["minimum"] <= value <= schema["maximum"]:
         raise InvalidArguments(f"{field} is outside the supported range")
     if isinstance(value, list):
         if not schema["minItems"] <= len(value) <= schema["maxItems"]:
@@ -134,16 +149,47 @@ TOOLS = {
         "Read the game-observed status of a previously submitted command by its command ID.",
         {"command_id": COMMAND}, ("command_id",),
     ),
+    "get_block_controls": Tool(
+        "List every terminal property of a block with its type, current value and range, and every terminal "
+        "action, exactly as the game's terminal offers them. Use the IDs with set_property and apply_action.",
+        {"block_id": ENTITY}, ("block_id",),
+    ),
     "set_property": Tool(
-        "Change the enabled setting on explicit, supported light IDs through the game. "
-        "Returns a command ID and reports the observed outcome for each affected block.",
-        {
-            "block_ids": {"type": "array", "items": ENTITY, "minItems": 1, "maxItems": 10,
-                          "uniqueItems": True},
-            "property": {"type": "string", "enum": ["enabled"]}, "value": BOOL,
-            "selection_revision": REVISION,
-        },
+        "Set any terminal property on one to ten blocks, like the terminal or a programmable block can: "
+        "Boolean (true/false), Single (number), Int64 (integer), Color ('#RRGGBB' or 'r,g,b') or "
+        "StringBuilder (text). 'enabled' is accepted for the OnOff property. Returns a command ID and the "
+        "value the game reports for each block afterwards.",
+        {"block_ids": TARGETS, "property": CONTROL, "value": VALUE, "selection_revision": REVISION},
         ("block_ids", "property", "value", "selection_revision"), mutates_ship=True,
+    ),
+    "apply_action": Tool(
+        "Apply a terminal action (an ID from get_block_controls, for example 'OnOff_On', 'Open', 'TriggerNow' "
+        "or 'Run') to one to ten blocks. Returns a command ID and whether the game applied it to each block.",
+        {"block_ids": TARGETS, "action": CONTROL, "selection_revision": REVISION},
+        ("block_ids", "action", "selection_revision"), mutates_ship=True,
+    ),
+    "read_program": Tool(
+        "Read a programmable block's script, custom data, Storage string, compile state, running state and "
+        "detailed info, which holds the script's Echo output.",
+        {"block_id": ENTITY}, ("block_id",),
+    ),
+    "write_program": Tool(
+        "Place a C# in-game script (up to 100,000 characters) in a programmable block and compile it. "
+        "Returns compiled true or false; the game does not pass compiler messages to mods, so on failure "
+        "check the code against the in-game scripting API. The world must allow in-game scripts to run it.",
+        {"block_id": ENTITY, "code": CODE, "selection_revision": REVISION},
+        ("block_id", "code", "selection_revision"), mutates_ship=True,
+    ),
+    "write_custom_data": Tool(
+        "Replace a block's custom data (up to 64,000 characters), for example a script's configuration.",
+        {"block_id": ENTITY, "text": CUSTOM_DATA, "selection_revision": REVISION},
+        ("block_id", "text", "selection_revision"), mutates_ship=True,
+    ),
+    "run_program": Tool(
+        "Run a programmable block's script once with an optional argument, like the terminal's Run button. "
+        "Returns whether it ran and its detailed info with the Echo output.",
+        {"block_id": ENTITY, "argument": ARGUMENT, "selection_revision": REVISION},
+        ("block_id", "selection_revision"), mutates_ship=True,
     ),
     "queue_components": Tool(
         "Append a supported component recipe to an assembler. Returns a command ID and the "

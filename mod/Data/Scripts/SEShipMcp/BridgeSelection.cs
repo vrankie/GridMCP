@@ -31,12 +31,13 @@ namespace SEShipMcp
 
     internal sealed class BridgeSelection
     {
-        private const int MaxGrids = 64;
+        private const int MaxGrids = 128;
         private const int MaxConnections = 512;
         private readonly List<IMyCubeGrid> _mechanical = new List<IMyCubeGrid>();
         private readonly List<IMyCubeGrid> _reachable = new List<IMyCubeGrid>();
         private readonly List<IMyCubeGrid> _probe = new List<IMyCubeGrid>();
         private readonly List<IMyMechanicalConnectionBlock> _connections = new List<IMyMechanicalConnectionBlock>();
+        private readonly List<IMyShipConnector> _connectors = new List<IMyShipConnector>();
         private IMyCubeGrid _root;
         private long _player;
         private bool _changed;
@@ -73,6 +74,18 @@ namespace SEShipMcp
                     block.OnAttachedChanged += MarkAttachmentChange;
                     block.OwnershipChanged += MarkConnectionOwnershipChange;
                 }
+
+                // Like a programmable block's terminal system, the scope also reaches docked grids.
+                foreach (var connector in member.GetFatBlocks<IMyShipConnector>())
+                {
+                    if (_connections.Count + _connectors.Count >= MaxConnections)
+                    {
+                        Clear();
+                        return false;
+                    }
+                    _connectors.Add(connector);
+                    connector.OwnershipChanged += MarkConnectionOwnershipChange;
+                }
             }
 
             var ids = new HashSet<long> { grid.EntityId };
@@ -101,6 +114,22 @@ namespace SEShipMcp
                 else if (ids.Contains(top.EntityId) && CanInclude(bottom))
                     ids.Add(bottom.EntityId);
             }
+            foreach (var connector in _connectors)
+            {
+                var other = connector.Status == Sandbox.ModAPI.Ingame.MyShipConnectorStatus.Connected
+                    ? connector.OtherConnector : null;
+                if (other == null || connector.Closed || connector.MarkedForClose ||
+                    !connector.HasPlayerAccess(_player) || !other.HasPlayerAccess(_player))
+                    continue;
+                var near = connector.CubeGrid;
+                var far = other.CubeGrid;
+                if (near == null || far == null)
+                    continue;
+                if (ids.Contains(near.EntityId) && CanInclude(far))
+                    ids.Add(far.EntityId);
+                else if (ids.Contains(far.EntityId) && CanInclude(near))
+                    ids.Add(near.EntityId);
+            }
             return before != ids.Count;
         }
 
@@ -115,7 +144,8 @@ namespace SEShipMcp
             if (grid == null || grid.Closed || grid.MarkedForClose)
                 return false;
             _probe.Clear();
-            var group = grid.GetGridGroup(GridLinkTypeEnum.Mechanical);
+            // The logical group holds mechanically attached and connector-docked grids.
+            var group = grid.GetGridGroup(GridLinkTypeEnum.Logical);
             if (group != null)
                 group.GetGrids(_probe);
             if (!_probe.Contains(grid))
@@ -160,6 +190,8 @@ namespace SEShipMcp
                 connection.OnAttachedChanged -= MarkAttachmentChange;
                 connection.OwnershipChanged -= MarkConnectionOwnershipChange;
             }
+            foreach (var connector in _connectors)
+                connector.OwnershipChanged -= MarkConnectionOwnershipChange;
             _root = null;
             _player = 0;
             _changed = false;
@@ -167,6 +199,7 @@ namespace SEShipMcp
             _reachable.Clear();
             _probe.Clear();
             _connections.Clear();
+            _connectors.Clear();
         }
 
         private static int CompareGrid(IMyCubeGrid a, IMyCubeGrid b)
@@ -181,7 +214,7 @@ namespace SEShipMcp
 
         private void CheckConnectionBlock(IMySlimBlock block)
         {
-            if (block.FatBlock is IMyMotorStator || block.FatBlock is IMyPistonBase)
+            if (block.FatBlock is IMyMotorStator || block.FatBlock is IMyPistonBase || block.FatBlock is IMyShipConnector)
                 _changed = true;
         }
 

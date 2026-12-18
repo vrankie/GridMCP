@@ -32,7 +32,7 @@ Both renders are at the same framing relative to the block size.
 - **Shape:** both blocks are full cubes. No geometry extends beyond the cell, so every face can be closed and mounted. Corner pillars, edge rails and panel seams follow the vanilla armour style. Sides, top and bottom have light detail: a raised plate, a vent and a hatch. The front carries a recessed bay with the terminal module: a round screen with an emissive ring, status LEDs, a keypad, a hazard stripe and status light bars.
 - **Large block detail:** the bay also has cables, pistons and a cross pipe.
 - **Small block detail:** the same layout with fewer, larger parts, so details stay legible at 0.5 m.
-- **Terminal interaction:** each block has an empty named `dummy_detector_terminal_<n>` (cube, display size 0.5) over the bay opening. Its custom property `highlight` names the screen glass mesh. This follows Keen's own `ProgrammingBlock.FBX` in the Mod SDK (`OriginalContent/Models/Cubes/large`), where MwmBuilder turns the dummy into `detector_terminal_1`. The player aims at it and presses F to open the block's terminal, as with doors. The scenes number it `_1` and `_2` because object names are unique in a `.blend`.
+- **Terminal interaction:** each block has an empty named `dummy_detector_terminal_<n>` (cube, display size 0.5) over the bay opening. Its custom property `highlight` names the screen glass mesh, `ScreenGlass_section_1` (small: `SmallScreenGlass_section_2`). This follows Keen's own `ProgrammingBlock.FBX` in the Mod SDK (`OriginalContent/Models/Cubes/large`): MwmBuilder turns the dummy into `detector_terminal_1`, and only keeps a mesh that the game can highlight when its name contains `_section` (Keen's is `Screen_section_001`). Without it the game draws the dummy's box instead. The box stays inside the octagonal opening. The player aims at it and presses K to open the block's control panel; the game shows the prompt. The scenes number it `_1` and `_2` because object names are unique in a `.blend`.
 - **Structure:** all parts of a block are merged into one root object `<SubtypeId>_Model`, with one material slot per material. The screen glass and the dummy are parented to it. SEUT requires one top-level object per Main collection, as in Keen's FBX files.
 - **Materials:** all names come from Keen's material library (`OriginalContent/Materials/Materials.xml` in the Mod SDK), which SEUT's MatLib mirrors:
   - `PaintedMetal_Colorable`: the armour panels, pillars and rails, paintable by the player
@@ -74,7 +74,7 @@ Both renders are at the same framing relative to the block size.
 3. Render the icons, see [Icons](#icons).
 4. `mod/Data/CubeBlocks_SEShipMcp.sbc` already points `<Model>` and `<Icon>` at these files, uses the battery construction stages, sets `<IsAirTight>true</IsAirTight>` and has a full mount point on all six faces.
 5. Run `tools/Test-ModAssets.ps1`. It requires each block's own model and icon in the mod, airtightness and all six mount points.
-6. In game, check that F on the screen opens the terminal, the On/Off tint on the screen, painting of the armour, the collision, the mount points and airtightness.
+6. In game, check that K on the screen opens the control panel, the On/Off tint on the screen, painting of the armour, the collision, the mount points and airtightness.
 
 ## Icons
 

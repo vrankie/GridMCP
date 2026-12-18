@@ -1,45 +1,59 @@
-# SE Ship MCP
+# GridMCP
 
-A shipboard companion prototype for **Space Engineers 1** on Windows, targeting local offline singleplayer. Build a Ship Companion Interface on each ship or station the agent should be able to use. The block is an airtight full cube with its own model ([source](assets/ShipCompanionInterface/README.md)); aim at its screen and press F to open the terminal. Its native On/Off switch controls access.
+Let an AI agent on your own PC fly the terminal of your **Space Engineers 1** ships and stations. GridMCP adds the **Ship Companion Interface**, a block that gives an agent such as Claude Code or Codex the same control as the terminal and a programmable block: it can read the state of your ship, change block settings, trigger actions and write and run in-game scripts for you.
 
-The [mod source](mod/) contains the small- and large-grid interface blocks, terminal controls and ship operations. The [adapter source](server/) is staged separately in this checkout for integration testing. It uses Python 3.10+ and MCP over stdio. This is an unpublished development build. It will be published on the Steam Workshop as **GridMCP**.
+Everything stays on your computer. The agent talks to a small local adapter through the Model Context Protocol (MCP); there is no network connection, no server and no account.
 
-## Example requests
+![Ship Companion Interface](assets/ShipCompanionInterface/renders/SEShipMcpLarge_front3q.png)
+
+## What you can ask
 
 - “Which blocks are damaged, and which are still under construction?”
-- “Show the main assembler's queue and current activity.”
-- “Turn on these hangar lights and verify their state.”
+- “Show the main assembler's queue and what it is building right now.”
+- “Turn on the hangar lights and check that they are on.”
+- “Open the hangar doors and set the thrusters on the docking arm to 30 % override.”
+- “Write a script for the programmable block that closes all airlock doors when pressure drops, and start it.”
 - “Add 20 steel plates to the assembler queue and check whether production starts.”
 
-The game simulates production. A queue observation and delivered components are tracked separately. Cargo writes are gated on Survival validation of the conveyor checks. Native GPS assignment is absent pending public API validation.
+## What you need
 
-## Run the development build
+- Space Engineers 1 on Windows, in an **offline singleplayer** world. In multiplayer and on dedicated servers the interface stays offline.
+- **In-game scripts** enabled in the world settings, if you want the agent to write scripts.
+- Python 3.10 or later.
+- An MCP client, such as [Claude Code](https://code.claude.com/) or [Codex](https://developers.openai.com/codex/).
 
-1. Follow the [local test instructions](docs/lokale-test.md) to load the mod in a separate offline world.
-2. Leave the interface **On** for each ship or station the agent should be able to inspect and operate. Configure the adapter's local storage path once. [Configure Codex or Claude Code](server/README.md)
-3. Use `list_ships` and `select_ship` to choose or switch to an enabled interface. Use `get_ship_status` to verify the active ship and data freshness. Ship data returned to your agent may enter its model context.
-4. Supported changes run directly on the selected ship. Turn the interface **Off** to remove it from the catalog and stop further ship calls.
+## Get started
 
-## Run automated checks
+1. Subscribe to [GridMCP on the Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3858456865), add it to an offline world and load the world.
+2. Build a **Ship Companion Interface** (large or small grid) on each ship or station the agent may use. Aim at its screen and press **K** to open its control panel, and switch it **On**.
+3. Download the adapter from the [latest release](https://github.com/vrankie/GridMCP/releases/latest), unpack it and follow its README to connect your MCP client.
+4. Ask your agent to list your ships, pick one and start asking questions.
 
-```powershell
-./tools/Test-ModBuild.ps1
-./tools/Test-ModAssets.ps1
-python -B -m unittest discover -s server/tests -v
-python -B tools/test_wire.py
-```
+## The block
 
-## Publish on the Steam Workshop
+- An airtight full cube for large and small grids that mounts on every face, with paintable armour panels. The screen and status lights follow the block's working state.
+- The **On/Off** switch is your access control. On: the agent may use this grid. Off: the grid disappears from the agent's list and further calls stop.
+- One grid can carry several interfaces; it is listed once and stays available while any of them is On.
+- Like a programmable block, the interface reaches its own grid, subgrids on rotors, hinges and pistons, and grids docked through connectors.
 
-GridMCP is on the [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3858456865). It is published from the game as the local mod **GridMCP**. Build and check the upload folder with `./tools/Build-WorkshopMod.ps1`. Players get the adapter from the GitHub release, packed with `./tools/Build-AdapterRelease.ps1 -Version <vX.Y.Z>`; see the [publishing checklist](workshop/PUBLISHING.md) for the thumbnail, description, tags and `modinfo.sbmi`.
+## What the agent can do
 
-## Documentation
+- List the ships and stations with an interface switched On, and switch between them.
+- Read the ship status: block counts, damaged and unfinished blocks, batteries, motion and gravity.
+- Browse blocks and inspect a block, its inventory and assembler queues.
+- Read and set terminal properties (on/off, ranges, overrides, colours, LCD text …) and apply terminal actions (open doors, trigger timers, lock connectors …).
+- Write a script into a programmable block, set its custom data and run it with an argument. The agent sees whether it compiled and the script's Echo output; compiler messages are shown in the in-game editor.
+- Add supported component recipes to an assembler queue.
 
-- [Companion design and acceptance tests](docs/ontwerp.md)
-- [Ship systems](docs/spel-en-systemen.md)
-- [Building and testing a mod](docs/mod-bouwen-en-testen.md)
-- [ModAPI reference](docs/modapi.md)
-- [Transport feasibility study](docs/scheepsintegratie.md)
-- [Wire protocol](server/PROTOCOL.md)
+Every action runs in the game and reports what the game actually observed. Cargo transfers are not available yet.
 
-Licensed under the [GNU General Public License v3.0](LICENSE). This is an unofficial, non-commercial project for [Space Engineers](https://store.steampowered.com/app/244850/Space_Engineers/) by Keen Software House. The development build targets game version [1.211.019](https://www.spaceengineersgame.com/space-engineers-hotfix-1-211-019/).
+## Good to know
+
+- Ship data the agent reads, such as block names and LCD text, is sent to the agent's model. Switch an interface Off to withdraw that grid at any time.
+- The mod's script runs only in offline singleplayer and writes only to its own storage folder.
+
+## Help and source
+
+Found a bug or have an idea? Open an [issue](https://github.com/vrankie/GridMCP/issues). Want to build the mod yourself? See the [developer documentation](docs/ontwikkeling.md).
+
+Licensed under the [GNU General Public License v3.0](LICENSE). This is an unofficial, non-commercial fan project for [Space Engineers](https://store.steampowered.com/app/244850/Space_Engineers/); it is not affiliated with or endorsed by Keen Software House.

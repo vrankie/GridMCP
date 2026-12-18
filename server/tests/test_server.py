@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from serve import Server
 from ship_bridge import (
+    MAX_INPUT,
     MAX_OUTPUT,
     BadRecord,
     Bridge,
@@ -80,6 +81,11 @@ class GameFixture:
             "48": ("Outpost", "station"),
         }
         self.lights = {"12": True, "13": True}
+        self.properties = {}
+        self.programs = {"70": ""}
+        self.custom_data = {}
+        self.staged = {}
+        self.max_request = 0
         self.queue = []
         self.commands = {}
         self.rescope_before_command_ack = False
@@ -105,6 +111,10 @@ class GameFixture:
                 self.client = contact.get("client")
             self.publish()
             operation = self.read("request.xml")
+            try:
+                self.max_request = max(self.max_request, (self.path / "request.xml").stat().st_size)
+            except OSError:
+                pass
             if operation is not None and (
                 not self.requests or operation.get("id") != self.requests[-1].get("id")
             ):
@@ -140,7 +150,7 @@ class GameFixture:
                     self.interface = target
                     self.revision += 1
                 data = {"interface_id": target, "selection_revision": self.revision}
-        elif action == "set_property":
+        elif action == "set_property" and args["property"].text in ("enabled", "OnOff"):
             ids = [block.text for block in args["block_ids"]]
             value = args["value"].text == "true"
             for block_id in ids:
@@ -156,6 +166,46 @@ class GameFixture:
                 self.revision += 1
                 self.publish()
                 time.sleep(0.25)
+        elif action == "set_property":
+            ids = [block.text for block in args["block_ids"]]
+            value = args["value"]
+            for block_id in ids:
+                self.properties[block_id, args["property"].text] = (value.get("type"), value.text)
+            data = {"command_id": command_id, "status": "completed",
+                    "targets": [{"block_id": block_id, "value": value.text, "status": "completed"} for block_id in ids]}
+            self.commands[command_id] = data
+        elif action == "apply_action":
+            ids = [block.text for block in args["block_ids"]]
+            data = {"command_id": command_id, "status": "accepted", "action": args["action"].text,
+                    "targets": [{"block_id": block_id, "status": "applied"} for block_id in ids]}
+        elif action == "get_block_controls":
+            data = {"block_id": args["block_id"].text, "properties": [
+                {"id": "OnOff", "type": "Boolean", "value": True},
+                {"id": "Radius", "type": "Single", "value": 2.0, "minimum": 1.0, "maximum": 10.0},
+            ], "actions": [{"id": "OnOff_On", "name": "On", "enabled": True}], "truncated": False}
+        elif action == "stage_text":
+            parts = self.staged.setdefault(args["upload_id"].text, {})
+            parts[int(args["part"].text)] = args["text"].text or ""
+            data = {"command_id": command_id, "status": "accepted", "received_parts": len(parts),
+                    "parts": int(args["parts"].text)}
+        elif action == "write_text":
+            parts = self.staged.pop(args["upload_id"].text, {})
+            text = "".join(parts[index] for index in sorted(parts))
+            complete = (len(parts) == int(args["parts"].text)
+                        and len(text.encode("utf-16-le")) // 2 == int(args["length"].text))
+            target = self.programs if args["field"].text == "program" else self.custom_data
+            if complete:
+                target[args["block_id"].text] = text
+            data = {"command_id": command_id, "status": "completed" if complete else "rejected",
+                    "length": len(text), "compiled": complete, "detailed_info": ""}
+        elif action == "read_program":
+            block_id = args["block_id"].text
+            data = {"block_id": block_id, "code": self.programs.get(block_id, ""),
+                    "custom_data": self.custom_data.get(block_id, ""), "running": False, "detailed_info": "Ready"}
+        elif action == "run_program":
+            argument = args["argument"].text if "argument" in args and args["argument"].text else ""
+            data = {"command_id": command_id, "status": "completed", "ran": True,
+                    "detailed_info": "Echo: " + argument}
         elif action == "queue_components":
             count = int(args["quantity"].text)
             self.queue.append((args["component"].text, count))
@@ -165,7 +215,15 @@ class GameFixture:
             observed = args["command_id"].text
             data = self.commands.get(observed, {"command_id": observed, "status": "unknown"})
         ET.SubElement(result, "data").text = json.dumps(data)
-        write_record(self.path / "result.xml", result)
+        self.write_result(result)
+
+    def write_result(self, result):
+        # The game may write results up to MAX_OUTPUT; write_record enforces the adapter's input limit.
+        content = ET.tostring(result, encoding="utf-8")
+        assert len(content) <= MAX_OUTPUT
+        temporary = self.path / ".fixture-result"
+        temporary.write_bytes(content)
+        os.replace(temporary, self.path / "result.xml")
 
     def read(self, filename):
         try:
@@ -218,7 +276,11 @@ class McpTests(unittest.TestCase):
         self.assertEqual(tools, {
             "get_ship_status", "list_blocks", "get_block", "list_inventory", "get_production_queue",
             "get_command_status", "list_ships", "select_ship", "set_property", "queue_components",
+            "get_block_controls", "apply_action", "read_program", "write_program", "write_custom_data",
+            "run_program",
         })
+        schemas = json.dumps(discovered["result"]["tools"])
+        self.assertNotIn("multiline", schemas)
         self.assertEqual(payload(status)["code"], "offline")
         self.assertTrue(status["result"]["isError"])
 
@@ -242,6 +304,19 @@ class McpTests(unittest.TestCase):
         self.assertEqual(payload(not_a_ship_id)["code"], "invalid_arguments")
         unknown = self.server.handle(call("raw_action"))
         self.assertEqual(unknown["error"]["code"], -32602)
+
+    def test_line_breaks_only_in_text_fields(self):
+        self.initialize()
+        cases = [
+            ("list_blocks", {"name": "Door\n1"}),
+            ("set_property", {"block_ids": ["12"], "property": "On\nOff", "value": True, "selection_revision": 1}),
+            ("write_program", {"block_id": "70", "code": "void Main() {\u0001}", "selection_revision": 1}),
+            ("set_property", {"block_ids": ["12"], "property": "Radius", "value": float("nan"),
+                              "selection_revision": 1}),
+        ]
+        for name, arguments in cases:
+            with self.subTest(name=name, arguments=arguments):
+                self.assertEqual(payload(self.server.handle(call(name, arguments)))["code"], "invalid_arguments")
 
     def test_old_client_negotiation(self):
         old = {**INITIALIZE, "params": {**INITIALIZE["params"], "protocolVersion": "2024-11-05"}}
@@ -337,6 +412,51 @@ class FileTransportTests(unittest.TestCase):
             with self.assertRaises(BridgeError) as stale_revision:
                 bridge.call("select_ship", {"interface_id": "47", "selection_revision": revision})
             self.assertEqual(stale_revision.exception.payload["code"], "selection_changed")
+
+    def test_full_terminal_control_and_programmable_block_scripts(self):
+        with GameFixture(self.path) as game:
+            bridge = self.bridge()
+            self.connect_and_select(bridge)
+            revision = bridge.call("get_ship_status", {})["selection_revision"]
+            controls = bridge.call("get_block_controls", {"block_id": "12"})
+            self.assertEqual([item["id"] for item in controls["properties"]], ["OnOff", "Radius"])
+
+            radius = bridge.call("set_property", {
+                "block_ids": ["12"], "property": "Radius", "value": 2.5, "selection_revision": revision,
+            })
+            self.assertEqual(radius["status"], "completed")
+            self.assertEqual(game.properties["12", "Radius"], ("string", "2.5"))
+            bridge.call("set_property", {
+                "block_ids": ["12", "13"], "property": "Color", "value": "#FF8000", "selection_revision": revision,
+            })
+            self.assertEqual(game.properties["13", "Color"], ("string", "#FF8000"))
+            bridge.call("set_property", {
+                "block_ids": ["12"], "property": "BlinkLength", "value": 40, "selection_revision": revision,
+            })
+            self.assertEqual(game.properties["12", "BlinkLength"], ("int", "40"))
+            applied = bridge.call("apply_action", {
+                "block_ids": ["12"], "action": "OnOff_On", "selection_revision": revision,
+            })
+            self.assertEqual(applied["status"], "accepted")
+
+            line = 'Echo("<status> & \'ok\'\t🚀");\r\n'
+            code = "public void Main(string argument) {\n" + line * 1600 + "}\n"
+            written = bridge.call("write_program", {"block_id": "70", "code": code, "selection_revision": revision})
+            self.assertEqual(written["status"], "completed")
+            self.assertGreater(written["parts"], 1)
+            stored = code.replace("\r\n", "\n")
+            self.assertEqual(game.programs["70"], stored)
+            self.assertLessEqual(game.max_request, MAX_INPUT)
+            self.assertEqual(bridge.call("read_program", {"block_id": "70"})["code"], stored)
+
+            config = "[Settings]\nSpeed=2\n"
+            bridge.call("write_custom_data", {"block_id": "70", "text": config, "selection_revision": revision})
+            self.assertEqual(game.custom_data["70"], config)
+            empty = bridge.call("write_program", {"block_id": "70", "code": "", "selection_revision": revision})
+            self.assertEqual((empty["status"], empty["parts"], game.programs["70"]), ("completed", 1, ""))
+
+            ran = bridge.call("run_program", {"block_id": "70", "argument": "dock", "selection_revision": revision})
+            self.assertEqual((ran["status"], ran["detailed_info"]), ("completed", "Echo: dock"))
 
     def test_old_selection_revision_blocks_a_write(self):
         with GameFixture(self.path) as game:

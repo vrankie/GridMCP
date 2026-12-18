@@ -1,10 +1,10 @@
 # Local test and acceptance checklist
 
-The mod target is Space Engineers 1 on Windows, game build 1.211.019. Use a separate offline world with only this mod during the first run. The small and large Ship Companion Interface blocks use the mod's own models in `mod/Models`. Each is an airtight full cube that mounts on every face; aim at the screen in the front bay and press F to open the terminal. They use the native On/Off switch and normal saved enabled state.
+The mod target is Space Engineers 1 on Windows, game build 1.211.019. Use a separate offline world with only this mod during the first run. The small and large Ship Companion Interface blocks use the mod's own models in `mod/Models`. Each is an airtight full cube that mounts on every face; aim at the screen in the front bay and press K to open its control panel. They use the native On/Off switch and normal saved enabled state.
 
 ## Load locally
 
-From the development checkout, compile the C# source and validate the definitions with the commands in the [README](../README.md). Copy the `mod/Data`, `mod/Models` and `mod/Textures` directories into a new local mod folder. Keep the compilation folder `Data/Scripts/SEShipMcp` intact.
+From the development checkout, compile the C# source and validate the definitions with the commands in the [developer documentation](ontwikkeling.md#run-automated-checks). Copy the `mod/Data`, `mod/Models` and `mod/Textures` directories into a new local mod folder. Keep the compilation folder `Data/Scripts/SEShipMcp` intact.
 
 ```powershell
 $modTarget = Join-Path $env:APPDATA 'SpaceEngineers/Mods/SEShipMcpDev'
@@ -33,8 +33,9 @@ The mod no longer defines the original companion light blocks. In earlier test w
 | Multiple interfaces on one grid | Build two interfaces on one grid and turn both On. Confirm that the catalog lists the grid once, through the lower interface ID. Turn that interface Off and confirm that the grid remains, now through the other ID, and that the old ID returns `interface_unavailable`. Select one, turn it Off and confirm that the selection clears while the grid stays in the catalog. Turn both Off and confirm that the grid disappears. |
 | Connection and rights | Start with two enabled interfaces on separate grids and a third Off. Confirm that the adapter discovers only the enabled grids, starts without a selection and can switch between them. Attempt a stale selection revision and turn the current interface Off before a new read or write. Switch worlds and let contact lapse while paused. |
 | Block scope | Count armor, multi-cell blocks, unfinished equipment, damaged blocks and inaccessible equipment independently. Compare the count and filters. Page through a list, add or rebuild a block and confirm that the old cursor or old cell reference expires. |
-| Topology | Attach a rotor, hinge and piston and confirm accessible mechanical subgrids are included. Check that membership changes invalidate the old selection revision and requests. Dock a separate grid with a connector or landing gear and verify that it stays outside the mechanical scope. Check merge, split and pasted-copy behavior. |
-| Lights | Change one reviewed light and compare the result with Enabled and Working in the terminal. Turn the companion interface Off, repeat the request, and verify that the light retains its last state. |
+| Topology | Attach a rotor, hinge and piston and confirm accessible mechanical subgrids are included. Dock a separate grid with a connector and confirm that its accessible blocks are included; a grid held only by landing gear stays outside. Check that membership changes invalidate the old selection revision and requests. Previously: dock a separate grid with a connector or landing gear and verify that it stays outside the mechanical scope. Check merge, split and pasted-copy behavior. |
+| Terminal control | Read `get_block_controls` for a light, a door and a thruster and compare with the terminal. Set a Boolean, a Single (with clamping at the range limit), a Color and a StringBuilder property and compare the read-back value. Apply actions such as `OnOff_Off` and `Open`. Turn the companion interface Off, repeat a request, and verify that it is refused and the block keeps its last state. |
+| Scripts | Write a script that echoes its argument with `write_program`, run it with `run_program` and compare `detailed_info` with the terminal. Write a script with a compile error and check that `compiled` is false and that a run is refused. Write a script over 12 KB to exercise the upload in parts, set custom data, and repeat with in-game scripts disabled in the world settings. |
 | Production | In Survival, queue a reviewed component on a functional assembler in assembly mode. Compare the request, accepted queue and actual delivery. Repeat with no materials, no power, a changed queue, disassembly mode and a shared conveyor network. |
 | Cargo | Test capability gating on the development build. Before enabling the gate in a candidate build, verify direction and filters, port size, conveyor power, capacity, excluded and docked grids, item units, partial requests, concurrent moves and conservation. Native navigation remains a separate feasibility check. |
 | Transport and scale | Measure 1,000 successful live reads, including median and p95. Test interrupted writes, stale contacts, world pauses, version mismatch and duplicate IDs. Compare simulation speed and query latency on the same 1,000- and 10,000-block worlds with and without the mod. |
@@ -47,13 +48,22 @@ Record the game version, active mods, world settings, scenario, expected and act
 | --- | --- | --- |
 | Real slim blocks, including armor | Definition, grid cell and orientation, build progress, integrity and damage | — |
 | Accessible terminal and functional blocks | Name, group membership, inventory measurements, enabled, functional and working | — |
-| Eight stock interior light and reflector definitions | Radius in m, intensity, falloff, enabled and working | Enabled |
+| Every accessible terminal block | All terminal properties and actions with `get_block_controls` | Any Boolean, Single, Int64, Color or StringBuilder property; any terminal action |
+| Programmable blocks | Script, custom data, running state and detailed info | Write and compile scripts, set custom data, run with an argument |
 | Battery or gas tank | Battery charge in MWh, input and output in MW, tank capacity and contents in L | — |
 | Accessible ship controller on the anchor grid | Velocity, gravity and physical mass with world-frame vectors | — |
 | Stock basic, full and industrial assemblers | Mode, queue, progress and activity | Append a reviewed, one-item-per-run component recipe |
 | Accessible inventories | Stack IDs, item definitions, exact quantities and units | Validation gate disabled |
 
 An unrecognized block retains the inspection fields supported by its interfaces. Verified runtime coverage can be narrower than the compilation and definition checks.
+
+## v0.2.0 verification
+
+- In offline Creative on 2026-12-18 the build with full terminal control loaded without compile errors, so the game's mod script whitelist accepts it, including writing `ProgramData`.
+- `get_block_controls` read 18 properties and 15 actions of a programmable block. `set_property` and `apply_action` switched it off and on again. On an interior light, `Radius` beyond its range was clamped by the game and reported as `adjusted`; `Color` and `OnOff` read back exactly.
+- `write_program` sent an 18,063-character script in 2 parts; `read_program` returned it unchanged, it reported `compiled: true`, and `run_program` returned its Echo output. A broken script reported `compiled: false` and its run was refused. The game passes no compiler messages to mods.
+- After fixing coplanar faces, inside-out parts and the highlight section (the screen glass now has its own material), the blocks show no flickering and only the screen lights up when aimed at.
+- Not yet verified live: grids docked through a connector.
 
 ## Transport v3 verification
 

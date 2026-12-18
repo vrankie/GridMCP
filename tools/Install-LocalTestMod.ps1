@@ -1,7 +1,9 @@
 [CmdletBinding()]
 param(
     [string] $Name = 'SEShipMcpDev',
-    [string] $ModPath = (Join-Path $PSScriptRoot '../mod')
+    [string] $ModPath = (Join-Path $PSScriptRoot '../mod'),
+    # Install while the game shows its main menu (no world loaded); reload the world afterwards.
+    [switch] $AtMainMenu
 )
 
 # Copies mod/Data, mod/Models and mod/Textures into the local Space Engineers mod folder, replacing an earlier copy.
@@ -9,8 +11,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-if (Get-Process -Name 'SpaceEngineers' -ErrorAction SilentlyContinue) {
-    throw 'Space Engineers is running. Close the game first, then run this script again.'
+if (-not $AtMainMenu -and (Get-Process -Name 'SpaceEngineers' -ErrorAction SilentlyContinue)) {
+    throw 'Space Engineers is running. Close the game, or leave the world for the main menu and use -AtMainMenu.'
 }
 
 $source = (Resolve-Path -LiteralPath $ModPath).Path

@@ -8,7 +8,7 @@
             </Id>
             <Public>true</Public>
             <DisplayName>Ship Companion Interface</DisplayName>
-            <Description>Use the terminal On/Off switch to make this ship available to the local companion.</Description>
+            <Description>Lets an AI agent on your PC use this ship or station through GridMCP. Switch it On to allow access and Off to withdraw it.</Description>
             <Icon>Textures\GUI\Icons\Cubes\SEShipMcpLarge.dds</Icon>
             <CubeSize>Large</CubeSize>
             <GuiVisible>true</GuiVisible>
@@ -60,7 +60,7 @@
             </Id>
             <Public>true</Public>
             <DisplayName>Ship Companion Interface</DisplayName>
-            <Description>Use the terminal On/Off switch to make this ship available to the local companion.</Description>
+            <Description>Lets an AI agent on your PC use this ship or station through GridMCP. Switch it On to allow access and Off to withdraw it.</Description>
             <Icon>Textures\GUI\Icons\Cubes\SEShipMcpSmall.dds</Icon>
             <CubeSize>Small</CubeSize>
             <GuiVisible>true</GuiVisible>

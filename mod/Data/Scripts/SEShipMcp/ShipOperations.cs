@@ -37,19 +37,6 @@ namespace SEShipMcp
             { "Computer", "ComputerComponent" }
         };
 
-        private sealed class LightOrder
-        {
-            public bool Enabled;
-            public readonly List<LightTarget> Targets = new List<LightTarget>();
-        }
-
-        private sealed class LightTarget
-        {
-            public string Id;
-            public IMyLightingBlock Block;
-            public bool WasEnabled;
-        }
-
         private sealed class ProductionOrder
         {
             public string Id;
@@ -84,7 +71,11 @@ namespace SEShipMcp
                 throw Error("selection_changed", "Read the current selection before requesting a change.");
             switch (action)
             {
-                case "set_property": return PrepareLights(args, scope);
+                case "set_property": return PrepareProperty(args, scope);
+                case "apply_action": return PrepareAction(args, scope);
+                case "stage_text": return PrepareStage(args);
+                case "write_text": return PrepareText(args, scope);
+                case "run_program": return PrepareRun(args, scope);
                 case "queue_components": return PrepareProduction(args, scope);
                 case "transfer_items": return PrepareCargo(args, scope);
                 default: throw Error("unsupported_operation", "Unknown ship operation.");
@@ -95,9 +86,21 @@ namespace SEShipMcp
         // changes; RunCommand reports it as rejected. Failures after a change must be observed instead.
         public Dictionary<string, object> Execute(ShipOperation operation, ShipScope scope)
         {
-            var lights = operation.State as LightOrder;
-            if (lights != null)
-                return ExecuteLights(lights, scope);
+            var property = operation.State as PropertyOrder;
+            if (property != null)
+                return ExecuteProperty(property, scope);
+            var action = operation.State as ActionOrder;
+            if (action != null)
+                return ExecuteAction(action, scope);
+            var stage = operation.State as StageOrder;
+            if (stage != null)
+                return ExecuteStage(stage);
+            var text = operation.State as TextOrder;
+            if (text != null)
+                return ExecuteText(text, scope);
+            var run = operation.State as RunOrder;
+            if (run != null)
+                return ExecuteRun(run, scope);
             var production = operation.State as ProductionOrder;
             if (production != null)
                 return ExecuteProduction(production, scope);
@@ -111,14 +114,20 @@ namespace SEShipMcp
         // outcome stays available while the index is rebuilt or after the same interface is rescoped.
         public bool CanObserveCommand(ShipOperation operation, ShipScope scope)
         {
-            var lights = operation.State as LightOrder;
-            if (lights != null)
-            {
-                foreach (var target in lights.Targets)
-                    if (!CanObserveBlock(target.Block, scope))
-                        return false;
+            var property = operation.State as PropertyOrder;
+            if (property != null)
+                return CanObserveTargets(property.Targets, scope);
+            var action = operation.State as ActionOrder;
+            if (action != null)
+                return CanObserveTargets(action.Targets, scope);
+            if (operation.State is StageOrder)
                 return true;
-            }
+            var text = operation.State as TextOrder;
+            if (text != null)
+                return CanObserveBlock(text.Target.Block, scope);
+            var run = operation.State as RunOrder;
+            if (run != null)
+                return CanObserveBlock(run.Target.Block, scope);
             var production = operation.State as ProductionOrder;
             if (production != null)
                 return CanObserveBlock(production.Assembler, scope);
@@ -137,99 +146,18 @@ namespace SEShipMcp
                 ReferenceEquals(grid.GetCubeBlock(block.Position), block.SlimBlock);
         }
 
+        private static bool CanObserveTargets(List<ControlTarget> targets, ShipScope scope)
+        {
+            foreach (var target in targets)
+                if (!CanObserveBlock(target.Block, scope))
+                    return false;
+            return true;
+        }
+
         private static bool CanObserveInventory(IMyTerminalBlock block, int index, IMyInventory inventory, ShipScope scope)
         {
             return CanObserveBlock(block, scope) && index < block.InventoryCount &&
                 ReferenceEquals(block.GetInventory(index), inventory);
-        }
-
-        private static bool IsReviewedLight(IMyLightingBlock light)
-        {
-            if (light == null)
-                return false;
-            switch (light.BlockDefinition.SubtypeName)
-            {
-                case "SmallLight":
-                case "SmallBlockSmallLight":
-                case "LargeBlockLight_1corner":
-                case "LargeBlockLight_2corner":
-                case "SmallBlockLight_1corner":
-                case "SmallBlockLight_2corner":
-                case "LargeBlockFrontLight":
-                case "SmallBlockFrontLight":
-                    return true;
-                default:
-                    return false;
-            }
-        }
-
-        private ShipOperation PrepareLights(Dictionary<string, object> args, ShipScope scope)
-        {
-            CheckArgs(args, "block_ids", "property", "value", "selection_revision");
-            if (ReadString(args, "property", 32) != "enabled")
-                throw Error("unsupported_property", "Only the enabled setting on reviewed light definitions is available.");
-            object ids;
-            args.TryGetValue("block_ids", out ids);
-            var targets = ids as IList<string>;
-            if (targets == null || targets.Count == 0 || targets.Count > 10)
-                throw Error("invalid_arguments", "Provide one to ten unique block IDs.");
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            var order = new LightOrder { Enabled = ReadBool(args, "value") };
-            foreach (var id in targets)
-            {
-                if (string.IsNullOrEmpty(id) || id.Length > 20 || !seen.Add(id))
-                    throw Error("invalid_arguments", "Provide one to ten unique block IDs.");
-                var light = FindBlock(id, scope).Slim.FatBlock as IMyLightingBlock;
-                if (!IsReviewedLight(light))
-                    throw Error("unsupported_target", "Every target must be an accessible light of a reviewed definition.");
-                order.Targets.Add(new LightTarget { Id = id, Block = light, WasEnabled = light.Enabled });
-            }
-            return new ShipOperation { State = order };
-        }
-
-        private Dictionary<string, object> ExecuteLights(LightOrder order, ShipScope scope)
-        {
-            foreach (var target in order.Targets)
-                VerifyLight(target, scope);
-
-            var observed = new List<object>();
-            int completed = 0;
-            int uncertain = 0;
-            foreach (var target in order.Targets)
-            {
-                try
-                {
-                    var light = VerifyLight(target, scope);
-                    light.Enabled = order.Enabled;
-                    bool enabled = light.Enabled;
-                    if (enabled == order.Enabled)
-                        completed++;
-                    else
-                        uncertain++;
-                    observed.Add(Data("block_id", target.Id, "enabled", enabled, "working", light.IsWorking,
-                        "status", enabled == order.Enabled ? "completed" : "unknown"));
-                }
-                catch (ShipCommandException)
-                {
-                    observed.Add(Data("block_id", target.Id, "status", "rejected", "reason", "target_changed"));
-                }
-                catch (Exception)
-                {
-                    uncertain++;
-                    observed.Add(Data("block_id", target.Id, "status", "unknown"));
-                }
-            }
-            string status = completed == order.Targets.Count ? "completed" : completed > 0 ? "partial" :
-                uncertain > 0 ? "unknown" : "rejected";
-            return Data("status", status, "requested_enabled", order.Enabled, "targets", observed);
-        }
-
-        private IMyLightingBlock VerifyLight(LightTarget target, ShipScope scope)
-        {
-            var light = FindBlock(target.Id, scope).Slim.FatBlock as IMyLightingBlock;
-            if (!ReferenceEquals(light, target.Block) || !IsReviewedLight(light) || light.Enabled != target.WasEnabled)
-                throw Error("target_changed", "A target light changed before execution.");
-            return light;
         }
 
         private IMyAssembler FindAssembler(string id, ShipScope scope)
