@@ -2,7 +2,7 @@
 
 A shipboard companion prototype for **Space Engineers 1** on Windows, targeting local offline singleplayer. Build a Ship Companion Interface on each ship or station the agent should be able to use. The block is an airtight full cube with its own model ([source](assets/ShipCompanionInterface/README.md)); aim at its screen and press F to open the terminal. Its native On/Off switch controls access.
 
-The [mod source](mod/) contains the small- and large-grid interface blocks, terminal controls and ship operations. The [adapter source](server/) is staged separately in this checkout for integration testing. It uses Python 3.10+ and MCP over stdio. This is an unpublished development build.
+The [mod source](mod/) contains the small- and large-grid interface blocks, terminal controls and ship operations. The [adapter source](server/) is staged separately in this checkout for integration testing. It uses Python 3.10+ and MCP over stdio. This is an unpublished development build. It will be published on the Steam Workshop as **GridMCP**.
 
 ## Example requests
 
@@ -28,6 +28,10 @@ The game simulates production. A queue observation and delivered components are 
 python -B -m unittest discover -s server/tests -v
 python -B tools/test_wire.py
 ```
+
+## Publish on the Steam Workshop
+
+The mod is published from the game as the local mod **GridMCP**. Build and check the upload folder with `./tools/Build-WorkshopMod.ps1`; see the [publishing checklist](workshop/PUBLISHING.md) for the thumbnail, description, tags and `modinfo.sbmi`.
 
 ## Documentation
 
