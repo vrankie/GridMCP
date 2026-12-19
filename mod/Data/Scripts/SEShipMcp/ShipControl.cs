@@ -3,7 +3,12 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
 using Sandbox.ModAPI;
+using Sandbox.ModAPI.Ingame;
 using Sandbox.ModAPI.Interfaces;
+using Sandbox.ModAPI.Interfaces.Terminal;
+using VRage;
+using VRage.Collections;
+using VRage.ModAPI;
 using VRageMath;
 using IMyFunctionalBlock = Sandbox.ModAPI.IMyFunctionalBlock;
 using IMyProgrammableBlock = Sandbox.ModAPI.IMyProgrammableBlock;
@@ -50,6 +55,7 @@ namespace SEShipMcp
         private sealed class ActionOrder
         {
             public string Action;
+            public List<TerminalActionParameter> Parameters;
             public readonly List<ControlTarget> Targets = new List<ControlTarget>();
         }
 
@@ -100,40 +106,7 @@ namespace SEShipMcp
             {
                 if (rows.Count >= MaxControls)
                     break;
-                var row = Data("id", property.Id, "type", property.TypeName);
-                try
-                {
-                    switch (property.TypeName)
-                    {
-                        case "Boolean":
-                            row["value"] = property.As<bool>().GetValue(terminal);
-                            break;
-                        case "Single":
-                            var number = property.As<float>();
-                            row["value"] = number.GetValue(terminal);
-                            row["minimum"] = number.GetMinimum(terminal);
-                            row["maximum"] = number.GetMaximum(terminal);
-                            break;
-                        case "Int64":
-                            row["value"] = property.As<long>().GetValue(terminal);
-                            break;
-                        case "Color":
-                            row["value"] = ColorText(property.As<Color>().GetValue(terminal));
-                            break;
-                        case "StringBuilder":
-                            var text = property.As<StringBuilder>().GetValue(terminal);
-                            row["value"] = LongText(text == null ? "" : text.ToString(), ValueLimit);
-                            break;
-                        default:
-                            row["settable"] = false;
-                            break;
-                    }
-                }
-                catch (Exception)
-                {
-                    row["value_available"] = false;
-                }
-                rows.Add(row);
+                rows.Add(PropertyRow(property, terminal));
             }
             var actions = new List<ITerminalAction>();
             terminal.GetActions(actions);
@@ -142,12 +115,125 @@ namespace SEShipMcp
             {
                 if (actionRows.Count >= MaxControls)
                     break;
-                actionRows.Add(Data("id", action.Id, "name", Text(action.Name == null ? "" : action.Name.ToString()),
-                    "enabled", action.IsEnabled(terminal)));
+                var row = Data("id", action.Id, "name", Text(action.Name == null ? "" : action.Name.ToString()),
+                    "enabled", action.IsEnabled(terminal));
+                int parameters = ActionParameterCount(action);
+                if (parameters > 0)
+                    row["parameters"] = parameters;
+                actionRows.Add(row);
             }
             return Data("block_id", entry.Id, "name", Text(terminal.CustomName), "properties", rows, "actions", actionRows,
                 "truncated", properties.Count > rows.Count || actions.Count > actionRows.Count,
                 "selection_revision", scope.Revision, "simulation_tick", scope.Tick);
+        }
+
+        // Each part is read on its own, so a control that cannot report its range still reports its value.
+        private static Dictionary<string, object> PropertyRow(ITerminalProperty property, IMyTerminalBlock terminal)
+        {
+            var row = Data("id", property.Id, "type", property.TypeName);
+            try
+            {
+                switch (property.TypeName)
+                {
+                    case "Boolean":
+                        row["value"] = property.As<bool>().GetValue(terminal);
+                        break;
+                    case "Single":
+                        var number = property.As<float>();
+                        row["value"] = number.GetValue(terminal);
+                        AddRange(row, () => number.GetMinimum(terminal), () => number.GetMaximum(terminal),
+                            () => number.GetDefaultValue(terminal));
+                        // A slider takes any value in its range; the game clamps values outside it.
+                        row["step"] = 0;
+                        break;
+                    case "Int64":
+                        var integer = property.As<long>();
+                        row["value"] = integer.GetValue(terminal);
+                        var options = ComboOptions(property);
+                        if (options != null)
+                            row["options"] = options;
+                        else
+                            AddRange(row, () => integer.GetMinimum(terminal), () => integer.GetMaximum(terminal),
+                                () => integer.GetDefaultValue(terminal));
+                        row["step"] = 1;
+                        break;
+                    case "Color":
+                        row["value"] = ColorText(property.As<Color>().GetValue(terminal));
+                        break;
+                    case "StringBuilder":
+                        var text = property.As<StringBuilder>().GetValue(terminal);
+                        row["value"] = LongText(text == null ? "" : text.ToString(), ValueLimit);
+                        break;
+                    default:
+                        row["settable"] = false;
+                        break;
+                }
+            }
+            catch (Exception)
+            {
+                row["value_available"] = false;
+            }
+            return row;
+        }
+
+        private static void AddRange<T>(Dictionary<string, object> row, Func<T> minimum, Func<T> maximum, Func<T> fallback)
+        {
+            try
+            {
+                row["minimum"] = minimum();
+                row["maximum"] = maximum();
+            }
+            catch (Exception)
+            {
+                row.Remove("minimum");
+                row["range_available"] = false;
+            }
+            try
+            {
+                row["default"] = fallback();
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        // The values of a terminal drop-down list, such as a text panel's font or a connector's mode.
+        private static List<object> ComboOptions(ITerminalProperty property)
+        {
+            var combo = property as IMyTerminalControlCombobox;
+            if (combo == null || combo.ComboBoxContent == null)
+                return null;
+            try
+            {
+                var items = new List<MyTerminalControlComboBoxItem>();
+                combo.ComboBoxContent(items);
+                var options = new List<object>();
+                foreach (var item in items)
+                {
+                    if (options.Count >= 64)
+                        break;
+                    options.Add(Data("value", item.Key, "label", Text(MyTexts.GetString(item.Value))));
+                }
+                return options.Count > 0 ? options : null;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        // Actions such as SetRadius, SetColor or SetHudText take values; the game lists one placeholder per value.
+        private static int ActionParameterCount(ITerminalAction action)
+        {
+            var definition = action as IMyTerminalAction;
+            try
+            {
+                return definition == null || definition.ParameterDefinitions == null ? 0 : definition.ParameterDefinitions.Count;
+            }
+            catch (Exception)
+            {
+                return 0;
+            }
         }
 
         private Dictionary<string, object> ReadProgram(BlockEntry entry, ShipScope scope)
@@ -160,6 +246,17 @@ namespace SEShipMcp
                 "storage", LongText(program.StorageData, OutputLimit),
                 "detailed_info", LongText(program.DetailedInfo, OutputLimit),
                 "selection_revision", scope.Revision, "simulation_tick", scope.Tick);
+        }
+
+        // Custom data of any terminal block, whatever its type: no programmable block is involved.
+        private Dictionary<string, object> ReadCustomData(BlockEntry entry, ShipScope scope)
+        {
+            var terminal = Terminal(entry);
+            var text = terminal.CustomData ?? "";
+            bool truncated = text.Length > CustomDataLimit;
+            return Data("block_id", entry.Id, "name", Text(terminal.CustomName),
+                "custom_data", truncated ? text.Substring(0, CustomDataLimit) : text, "length", text.Length,
+                "truncated", truncated, "selection_revision", scope.Revision, "simulation_tick", scope.Tick);
         }
 
         // ---- Preparation (checks only; nothing in the game changes) --------------------------------------
@@ -193,15 +290,68 @@ namespace SEShipMcp
 
         private ShipOperation PrepareAction(Dictionary<string, object> args, ShipScope scope)
         {
-            CheckArgs(args, "block_ids", "action", "selection_revision");
-            var order = new ActionOrder { Action = ReadString(args, "action", 64) };
+            CheckArgs(args, "block_ids", "action", "parameters", "selection_revision");
+            var order = new ActionOrder { Action = ReadString(args, "action", 64), Parameters = ReadParameters(args) };
             foreach (var target in ReadTargets(args, scope))
             {
-                if (target.Block.GetActionWithName(order.Action) == null)
+                var action = target.Block.GetActionWithName(order.Action);
+                if (action == null)
                     throw Error("unsupported_action", "Block " + target.Id + " has no terminal action '" + Text(order.Action) + "'.");
+                int expected = ActionParameterCount(action);
+                if (expected > 0 && order.Parameters == null)
+                    throw Error("parameter_required", "The action '" + Text(order.Action) + "' needs a value. Pass it in " +
+                        "parameters, for example [20] for SetRadius, [255, 128, 0] with number_type 'integer' for " +
+                        "SetColor or [\"text\"] for SetHudText. Use run_program to run a script.");
+                if (expected == 0 && order.Parameters != null)
+                    throw Error("invalid_arguments", "The action '" + Text(order.Action) + "' takes no parameters.");
                 order.Targets.Add(target);
             }
             return new ShipOperation { State = order };
+        }
+
+        // Typed action values from the adapter: "f:<number>" (Single), "i:<integer>" (Int32), "s:<text>" or "b:true".
+        private static List<TerminalActionParameter> ReadParameters(Dictionary<string, object> args)
+        {
+            object raw;
+            if (!args.TryGetValue("parameters", out raw))
+                return null;
+            var list = raw as IList<string>;
+            if (list == null || list.Count == 0 || list.Count > 4)
+                throw Error("invalid_arguments", "Provide one to four parameters.");
+            var parameters = new List<TerminalActionParameter>();
+            foreach (var item in list)
+            {
+                if (item == null || item.Length < 2 || item[1] != ':' || item.Length > ArgumentTextLimit + 2 || item.IndexOf('\0') >= 0)
+                    throw Error("invalid_arguments", "Invalid parameter.");
+                string value = item.Substring(2);
+                float number;
+                int integer;
+                switch (item[0])
+                {
+                    case 'f':
+                        if (!float.TryParse(value, NumberStyles.Float, Culture, out number) || float.IsNaN(number) ||
+                            float.IsInfinity(number))
+                            throw Error("invalid_arguments", "Invalid number parameter.");
+                        parameters.Add(TerminalActionParameter.Get(number));
+                        break;
+                    case 'i':
+                        if (!int.TryParse(value, NumberStyles.AllowLeadingSign, Culture, out integer))
+                            throw Error("invalid_arguments", "Invalid integer parameter.");
+                        parameters.Add(TerminalActionParameter.Get(integer));
+                        break;
+                    case 's':
+                        parameters.Add(TerminalActionParameter.Get(value));
+                        break;
+                    case 'b':
+                        if (value != "true" && value != "false")
+                            throw Error("invalid_arguments", "Invalid boolean parameter.");
+                        parameters.Add(TerminalActionParameter.Get(value == "true"));
+                        break;
+                    default:
+                        throw Error("invalid_arguments", "Invalid parameter type.");
+                }
+            }
+            return parameters;
         }
 
         private static ShipOperation PrepareStage(Dictionary<string, object> args)
@@ -320,7 +470,10 @@ namespace SEShipMcp
                         throw Error("target_changed", "The action is no longer available.");
                     if (!action.IsEnabled(block))
                         throw Error("action_disabled", "The game currently disables this action for the block.");
-                    action.Apply(block);
+                    if (order.Parameters != null)
+                        action.Apply(block, new ListReader<TerminalActionParameter>(order.Parameters));
+                    else
+                        action.Apply(block);
                     applied++;
                     var row = Data("block_id", target.Id, "status", "applied", "working", block.IsWorking);
                     var functional = block as IMyFunctionalBlock;
@@ -340,8 +493,11 @@ namespace SEShipMcp
             }
             string status = applied == order.Targets.Count ? "accepted" : applied > 0 ? "partial" :
                 uncertain > 0 ? "unknown" : "rejected";
-            return Data("status", status, "action", order.Action, "targets", observed,
+            var result = Data("status", status, "action", order.Action, "targets", observed,
                 "note", "The game applied the action; check the blocks for its effect.");
+            if (order.Parameters != null)
+                result["parameters"] = order.Parameters.Count;
+            return result;
         }
 
         private Dictionary<string, object> ExecuteStage(StageOrder order)

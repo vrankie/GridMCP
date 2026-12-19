@@ -36,8 +36,9 @@ The mod no longer defines the original companion light blocks. In earlier test w
 | Topology | Attach a rotor, hinge and piston and confirm accessible mechanical subgrids are included. Dock a separate grid with a connector and confirm that its accessible blocks are included; a grid held only by landing gear stays outside. Check that membership changes invalidate the old selection revision and requests. Previously: dock a separate grid with a connector or landing gear and verify that it stays outside the mechanical scope. Check merge, split and pasted-copy behavior. |
 | Terminal control | Read `get_block_controls` for a light, a door and a thruster and compare with the terminal. Set a Boolean, a Single (with clamping at the range limit), a Color and a StringBuilder property and compare the read-back value. Apply actions such as `OnOff_Off` and `Open`. Turn the companion interface Off, repeat a request, and verify that it is refused and the block keeps its last state. |
 | Scripts | Write a script that echoes its argument with `write_program`, run it with `run_program` and compare `detailed_info` with the terminal. Write a script with a compile error and check that `compiled` is false and that a run is refused. Write a script over 12 KB to exercise the upload in parts, set custom data, and repeat with in-game scripts disabled in the world settings. |
-| Production | In Survival, queue a reviewed component on a functional assembler in assembly mode. Compare the request, accepted queue and actual delivery. Repeat with no materials, no power, a changed queue, disassembly mode and a shared conveyor network. |
-| Cargo | Test capability gating on the development build. Before enabling the gate in a candidate build, verify direction and filters, port size, conveyor power, capacity, excluded and docked grids, item units, partial requests, concurrent moves and conservation. Native navigation remains a separate feasibility check. |
+| Production | In Survival, queue a component and a recipe outside the eleven of v0.2 (for example a superconductor, ammunition or a modded item) on a basic, normal, industrial and modded assembler and a survival kit. Compare the request, accepted queue and actual delivery. Remove one line by `queue_id`, part of a line with `run_count`, and clear a test queue. Repeat with no materials, no power, cooperative and repeat mode, disassembly mode (refused) and a shared conveyor network. |
+| Cargo | Run `tools/test_cargo.py` powered and without power, then the manual cases in [Cargo validation](#cargo-validation). |
+| Release acceptance | Run `tools/test_release.py` on a grid with a programmable block and on a grid without one. |
 | Transport and scale | Measure 1,000 successful live reads, including median and p95. Test interrupted writes, stale contacts, world pauses, version mismatch and duplicate IDs. Compare simulation speed and query latency on the same 1,000- and 10,000-block worlds with and without the mod. |
 
 Record the game version, active mods, world settings, scenario, expected and actual results, timing and relevant error records. Keep personal ship names out of test reports.
@@ -47,19 +48,19 @@ Record the game version, active mods, world settings, scenario, expected and act
 | Definitions or ModAPI interfaces | Inspection | Available writes |
 | --- | --- | --- |
 | Real slim blocks, including armor | Definition, grid cell and orientation, build progress, integrity and damage | — |
-| Accessible terminal and functional blocks | Name, group membership, inventory measurements, enabled, functional and working | — |
-| Every accessible terminal block | All terminal properties and actions with `get_block_controls` | Any Boolean, Single, Int64, Color or StringBuilder property; any terminal action |
-| Programmable blocks | Script, custom data, running state and detailed info | Write and compile scripts, set custom data, run with an argument |
-| Battery or gas tank | Battery charge in MWh, input and output in MW, tank capacity and contents in L | — |
+| Accessible terminal and functional blocks | Name, group membership, inventory measurements, enabled, functional and working, custom data | Custom data |
+| Every accessible terminal block | All terminal properties with range, step, default or options, and all actions with their parameter count, with `get_block_controls` | Any Boolean, Single, Int64, Color or StringBuilder property; any terminal action, with typed parameters where it needs them |
+| Programmable blocks | Script, custom data, running state and detailed info | Write, compile and clear scripts, set custom data, run with an argument |
+| Battery, gas tank, air vent or light | Battery charge in MWh, input and output in MW, tank capacity and contents in L, room oxygen level and vent status, light radius, intensity and falloff as in the terminal | — |
 | Accessible ship controller on the anchor grid | Velocity, gravity and physical mass with world-frame vectors | — |
-| Stock basic, full and industrial assemblers | Mode, queue, progress and activity | Append a reviewed, one-item-per-run component recipe |
-| Accessible inventories | Stack IDs, item definitions, exact quantities and units | Validation gate disabled |
+| Every assembler type, also modded, and survival kits | Mode, queue with `queue_id`, cooperative and repeat mode, progress, activity and usable blueprints | Append any blueprint the game lets it use; remove queue lines or clear the queue |
+| Accessible inventories | Stack IDs, item definitions, exact quantities and units | Exact or "up to" transfers along a conveyor route the game reports |
 
 An unrecognized block retains the inspection fields supported by its interfaces. Verified runtime coverage can be narrower than the compilation and definition checks.
 
 ## Cargo validation
 
-Cargo transfers stay off in the repository and the Workshop build (`CargoTransfersValidated = false` in `ShipOperations.cs`), and the adapter keeps `transfer_items` out of the MCP tool list. Validate them in a separate **Survival** world before switching them on.
+Cargo transfers are on from v0.3.0 (mod 0.3.0, adapter 0.5.0). `tools/test_cargo.py` makes the Survival validation repeatable: it uses the same tool path as an MCP client, restores what it moves and can write a JSON report.
 
 ### Test world
 
@@ -72,33 +73,23 @@ On one ship or station with a Ship Companion Interface switched On, build and na
 | `GridMCP Cargo Isolated` | A container with no conveyor connection to A. |
 | `GridMCP Cargo Docked` | Optional: a container on a second ship you own, docked through a locked connector. |
 | `GridMCP Cargo Small` | Optional: a container reached from A only through small conveyor tubes or ports. |
+| `GridMCP Cargo Full` | Optional: a conveyor-connected container with room for less than A's test stack. |
 
 ### Run
 
-1. Close the game (or go to the main menu) and install the test mod with cargo switched on, in this copy only:
+1. Install the build under test (`./tools/Install-LocalTestMod.ps1`, with the game closed or at the main menu with `-AtMainMenu`), load the Survival world and point a config at `%APPDATA%\SpaceEngineers\Storage\SEShipMcpDev_SEShipMcp`.
+2. Run, once powered and once with batteries off and no reactor:
 
    ```powershell
-   ./tools/Install-LocalTestMod.ps1 -EnableCargo
+   python -B tools/test_cargo.py --config <local-config.json> --interface <interface-id> --report cargo.json
    ```
 
-2. Load the Survival world, point a config at `%APPDATA%\SpaceEngineers\Storage\SEShipMcpDev_SEShipMcp` and run:
+   The script runs an exact transfer A → B and back, an exact amount above the stack (refused), an "up to" amount above the stack (moves at most the stack, then back), a wrong unit (refused), a container without a conveyor route (refused), a connector-docked container, a large item through small conveyors (refused) and "up to" into a nearly full container. In a separate test world, `--auto` picks two unnamed cargo containers for A and B. It prints PASS, FAIL or SKIP per case. For the run without power add `--unpowered`: then every transfer must be refused with `conveyor_unavailable` and nothing may move.
+3. Check by hand and write down the result: a conveyor sorter in the route set to block the item; the player moving items in the same inventory while a transfer runs; the ship parked with landing gear on a station.
 
-   ```powershell
-   python -B tools/test_cargo.py --config <local-config.json> --interface <interface-id>
-   ```
+### Results
 
-   The script runs an exact transfer A → B and back, an exact amount above the stack (refused), an "up to" amount above the stack (moves at most the stack, then back), a wrong unit (refused), a container without a conveyor route (refused), a connector-docked container and a large item through small conveyors (refused). It prints PASS, FAIL or SKIP per case and restores what it moved.
-3. Check by hand, with the same script or single calls, and write down the result:
-   - a conveyor sorter in the route set to block the item, and one set to the wrong direction;
-   - the ship without power (batteries off, no reactor);
-   - a destination that is full, and one with room for only part of the stack (`up_to`);
-   - the player moving items in the same inventory while a transfer runs;
-   - the ship parked with landing gear on a station: the transfer should still work.
-4. Reinstall the test mod without `-EnableCargo` when done.
-
-### Results so far
-
-In Survival on 2026-12-19, with cargo switched on in the test copy only (station *Large Grid 8545* in *Red Ship v2*):
+In Survival on 2026-12-19, with cargo switched on in a test copy (station *Large Grid 8545* in *Red Ship v2*):
 
 | Case | Powered | Without power |
 | --- | --- | --- |
@@ -108,11 +99,39 @@ In Survival on 2026-12-19, with cargo switched on in the test copy only (station
 | Wrong unit | refused: `invalid_amount` | refused: `invalid_amount` |
 | Container without a conveyor route | refused: `conveyor_unavailable` | refused: `conveyor_unavailable` |
 
-Afterwards A, B and the isolated container held exactly what they held before. Still open: a sorter that blocks the item, a nearly full destination with `up_to`, concurrent moves by the player, a ship on landing gear, a connector-docked container and a large item through small conveyors. Cargo stays off until those pass.
+Afterwards A, B and the isolated container held exactly what they held before. The cargo code is unchanged since that run. To do with the v0.3.0 build before the Workshop upload: the docked, small-conveyor and nearly-full cases with the script, and the manual cases above.
 
-### Switching cargo on
+## Release acceptance
 
-Only when every case behaves as the game's own terminal would: set `CargoTransfersValidated = true` in `ShipOperations.cs`, move `transfer_items` from `EXPERIMENTAL_TOOLS` to `TOOLS` in `server/ship_tools.py`, replace `test_unvalidated_cargo_is_never_available` with a test for the offered tool, list the tool in `server/README.md` and the skill, and remove "Cargo transfers are not available yet" from the README and the Workshop description. Record the validation results below.
+`tools/test_release.py` checks the v0.3.0 changes on a live grid through MCP stdio, restores what it changes and prints PASS, FAIL or SKIP per case. Name the test blocks exactly: `GridMCP Light` (interior light or spotlight), `GridMCP Assembler` (any assembler in assembly mode), optionally `GridMCP Air Vent` and `GridMCP Test` (a programmable block whose script may be cleared and restored). Pass `--switch-to` with a second enabled interface for the cell-reference case. In a separate test world, `--auto` uses the first block of each type instead of named blocks; never use it on a save you care about.
+
+```powershell
+python -B tools/test_release.py --config <local-config.json> --interface <interface-id> --switch-to <second-id> --report release.json
+```
+
+It covers: falloff equal to the terminal, ranges and step of number properties, options or range of Int64 properties, `SetRadius` refused without a value and applied with one, custom data of a light read, written and restored, `list_recipes`, queueing a recipe outside the old eleven and removing it again, air vent oxygen level and status, an empty script reported as cleared, a cell reference after reselecting, and a second MCP session that continues with the same ship. Run it once on a grid **without** a programmable block: every case except the empty script must pass there.
+
+## v0.3.0 verification
+
+Automated, on 2026-12-19: the mod compiles against game 1.211.019, and every game API it uses that v0.2.2 did not use was checked against the mod script whitelist in `SpaceEngineers.Game.dll`. 36 adapter tests (16 runs in a row), the 3 C#–Python scenarios and the companion wizard tests pass.
+
+Live and read only, on 2026-12-19 on a player's own save (a ship of 6,020 blocks in 9 grids, with 5 programmable blocks), dev mod 0.3.0 and adapter 0.5.0:
+
+- `get_block_controls` on a light: `Radius` 1–20, default 3.6, step 0; `Falloff` 0–3; `Content`, `Font` and `alignment` with their options; `SetRadius` with 1 parameter and `SetColor` with 3.
+- `SetRadius` without a value was refused with `parameter_required`; nothing changed.
+- `get_block` reported light falloff 1.3, equal to the terminal, on three lamps where v0.2.2 reported 0.
+- `read_custom_data` read the custom data of a light.
+- Three air vents reported oxygen levels of 0.99 and 1 and the statuses `Pressurizing` and `Pressurized`.
+- `list_recipes`: 24 recipes on a food processor; 1,553 blueprints on a large assembler, most of them block kits with several results (hence `include_blocks`, off by default since then).
+- A second MCP session started right after the first continued with the same ship (`selection_restored`), and a `cell:` reference of an armour block stayed valid across it. Before the fix in adapter 0.5.0 that session first got `access_denied` for up to three seconds.
+
+In a Survival test world (*Red Ship v2*: station *Large Grid 8545* with a second interface on *Small Grid 6980*), same day and versions:
+
+- `tools/test_release.py --auto`: 16 of 16 cases passed on the final build. Among them: `SetRadius` with `[10.5]` changed the radius from 20 to 10.5 (then restored); custom data of a light written, read and restored; `list_recipes` with 77 item recipes and 1,551 entries with `include_blocks`; a `DetectorComponent` queued and removed again; an empty script reported as `cleared` with `compiled: false`, then the 18,063-character script restored; a `cell:` reference readable after switching to the other interface and back; a second MCP session continuing with the same station.
+- `tools/test_cargo.py`, powered: exact transfer, refusal above the stack, "up to" (moved the whole 207-item stack, not more), wrong unit and no conveyor route all passed, and everything was moved back.
+- `tools/test_cargo.py --unpowered`, batteries off: all five transfers refused (`conveyor_unavailable`, or `invalid_amount` for the wrong unit) and nothing moved.
+
+Not covered yet: the docked, small-conveyor and nearly-full cargo cases (no such containers in the test world), a conveyor sorter, the player moving items during a transfer, and a ship on landing gear.
 
 ## v0.2.0 verification
 

@@ -9,6 +9,8 @@ namespace SEShipMcp
 {
     internal sealed partial class ShipData
     {
+        // Reported by get_ship_status so a client can tell which mod build the game runs.
+        internal const string ModVersion = "0.3.0";
         private const int MaxBlocks = 25000;
         private const int MaxCursors = 12;
         private const int IndexBudget = 500;
@@ -18,10 +20,8 @@ namespace SEShipMcp
         // The live index keeps answering while block changes are folded into a replacement index.
         private List<BlockEntry> blocks = new List<BlockEntry>();
         private Dictionary<string, BlockEntry> byId = new Dictionary<string, BlockEntry>(StringComparer.Ordinal);
-        private Dictionary<IMySlimBlock, string> cellIds = new Dictionary<IMySlimBlock, string>();
         private List<BlockEntry> nextBlocks = new List<BlockEntry>();
         private Dictionary<string, BlockEntry> nextById = new Dictionary<string, BlockEntry>(StringComparer.Ordinal);
-        private Dictionary<IMySlimBlock, string> nextCellIds = new Dictionary<IMySlimBlock, string>();
         private readonly Dictionary<string, PageCursor> cursors = new Dictionary<string, PageCursor>(StringComparer.Ordinal);
         private readonly Queue<string> cursorOrder = new Queue<string>();
         private int scanGrid;
@@ -30,7 +30,6 @@ namespace SEShipMcp
         private bool building;
         private bool tooLarge;
         private bool dirty;
-        private long generation;
         private long lastPanelTick = -60;
         private string panel = "Surveying the selected grids.";
 
@@ -77,7 +76,6 @@ namespace SEShipMcp
             building = false;
             tooLarge = false;
             dirty = false;
-            generation++;
             panel = "Surveying the selected grids.";
         }
 
@@ -85,7 +83,6 @@ namespace SEShipMcp
         {
             blocks.Clear();
             byId.Clear();
-            cellIds.Clear();
             cursors.Clear();
             cursorOrder.Clear();
             indexed = false;
@@ -97,7 +94,6 @@ namespace SEShipMcp
             scan.Clear();
             nextBlocks.Clear();
             nextById.Clear();
-            nextCellIds.Clear();
         }
 
         private void StartIndex()
@@ -107,7 +103,6 @@ namespace SEShipMcp
             scanIndex = 0;
             building = true;
             dirty = false;
-            generation++;
         }
 
         private void PublishIndex()
@@ -115,13 +110,10 @@ namespace SEShipMcp
             nextBlocks.Sort((a, b) => string.CompareOrdinal(a.Id, b.Id));
             var oldBlocks = blocks;
             var oldById = byId;
-            var oldCellIds = cellIds;
             blocks = nextBlocks;
             byId = nextById;
-            cellIds = nextCellIds;
             nextBlocks = oldBlocks;
             nextById = oldById;
-            nextCellIds = oldCellIds;
             ClearNextIndex();
             indexed = true;
             building = false;
@@ -129,15 +121,11 @@ namespace SEShipMcp
             lastPanelTick = -60;
         }
 
-        // Keeps a cell reference stable across rebuilds while the same block occupies the cell.
-        private string CellId(IMySlimBlock slim, IMyCubeGrid grid, Vector3I cell)
+        // A block without an entity (armour and other cube-only blocks) is named by its grid and cell. The
+        // reference stays valid across index rebuilds, reselections and adapter switches while the grid exists.
+        private static string CellId(IMyCubeGrid grid, Vector3I cell)
         {
-            string previous;
-            BlockEntry entry;
-            if (cellIds.TryGetValue(slim, out previous) && byId.TryGetValue(previous, out entry) &&
-                ReferenceEquals(entry.Slim, slim) && ReferenceEquals(entry.Grid, grid) && entry.Cell == cell)
-                return previous;
-            return string.Format(Culture, "cell:{0}:{1}:{2}:{3}:{4}", grid.EntityId, cell.X, cell.Y, cell.Z, generation);
+            return string.Format(Culture, "cell:{0}:{1}:{2}:{3}", grid.EntityId, cell.X, cell.Y, cell.Z);
         }
 
         private void Invalidate(IMySlimBlock block)
@@ -204,14 +192,12 @@ namespace SEShipMcp
                 var cell = slim.Position;
                 var fat = slim.FatBlock;
                 bool byEntity = fat != null && fat.EntityId != 0;
-                string id = byEntity ? Id(fat.EntityId) : CellId(slim, gridOfBlock, cell);
+                string id = byEntity ? Id(fat.EntityId) : CellId(gridOfBlock, cell);
                 if (nextById.ContainsKey(id))
                     continue;
                 var entry = new BlockEntry { Id = id, Slim = slim, Grid = gridOfBlock, Cell = cell };
                 nextBlocks.Add(entry);
                 nextById.Add(id, entry);
-                if (!byEntity)
-                    nextCellIds[slim] = id;
             }
         }
 
@@ -257,6 +243,12 @@ namespace SEShipMcp
                 case "read_program":
                     CheckArgs(args, "block_id");
                     return ReadProgram(FindBlock(ReadString(args, "block_id", 128), scope), scope);
+                case "read_custom_data":
+                    CheckArgs(args, "block_id");
+                    return ReadCustomData(FindBlock(ReadString(args, "block_id", 128), scope), scope);
+                case "list_recipes":
+                    CheckArgs(args, "assembler_id", "name", "include_blocks", "page_size", "cursor");
+                    return ListRecipes(args, scope);
                 default:
                     throw Error("unsupported_operation", "Unknown inspection operation.");
             }
@@ -274,9 +266,15 @@ namespace SEShipMcp
         {
             RequireIndex();
             BlockEntry entry;
-            if (!byId.TryGetValue(id, out entry) || !CanRead(entry, scope))
-                throw Error("block_unavailable", "The block is absent or inaccessible in the selected grids.");
-            return entry;
+            if (byId.TryGetValue(id, out entry) && CanRead(entry, scope))
+                return entry;
+            if (id.StartsWith("cell:", StringComparison.Ordinal) && id.Split(':').Length == 6)
+                throw Error("reference_expired", "This cell reference comes from an older GridMCP version and has " +
+                    "expired. Find the block again with list_blocks; cell references no longer expire.");
+            if (id.StartsWith("cell:", StringComparison.Ordinal))
+                throw Error("block_unavailable", "No accessible block occupies this cell now, or its grid changed " +
+                    "(split, merge or removal). Find the block again with list_blocks.");
+            throw Error("block_unavailable", "The block is absent or inaccessible in the selected grids.");
         }
 
         private static bool CanRead(BlockEntry entry, ShipScope scope)
@@ -352,7 +350,7 @@ namespace SEShipMcp
                 "interface_id", Id(scope.Anchor.EntityId), "grids", grids,
                 "coverage", tooLarge ? "selection_too_large" : indexed ? "ready" : "indexing",
                 "index_refreshing", indexed && (building || dirty),
-                "cargo_transfers_validated", CargoTransfersValidated);
+                "mod_version", ModVersion);
             if (totals == null)
                 return data;
 
@@ -446,7 +444,7 @@ namespace SEShipMcp
         {
             var slim = entry.Slim;
             var definition = slim.BlockDefinition.Id;
-            var data = Data("block_id", entry.Id, "reference", slim.FatBlock != null && slim.FatBlock.EntityId != 0 ? "entity" : "cell_generation",
+            var data = Data("block_id", entry.Id, "reference", slim.FatBlock != null && slim.FatBlock.EntityId != 0 ? "entity" : "cell",
                 "grid_id", Id(entry.Grid.EntityId), "cell", Data("x", entry.Cell.X, "y", entry.Cell.Y, "z", entry.Cell.Z),
                 "orientation", Data("frame", "grid", "forward", slim.Orientation.Forward.ToString(), "up", slim.Orientation.Up.ToString()),
                 "definition", definition.ToString(), "type", definition.TypeId.ToString(), "subtype", definition.SubtypeName,
@@ -461,6 +459,7 @@ namespace SEShipMcp
                 data["inventory_count"] = terminal.InventoryCount;
                 data["functional"] = terminal.IsFunctional;
                 data["working"] = terminal.IsWorking;
+                data["custom_data_length"] = (terminal.CustomData ?? "").Length;
             }
             var functional = terminal as IMyFunctionalBlock;
             if (functional != null)

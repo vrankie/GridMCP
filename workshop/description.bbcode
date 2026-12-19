@@ -8,8 +8,9 @@ Let an AI agent on your own PC (for example Claude Code or Codex) work your ship
 [*] "Open the hangar doors and set the thrusters on the docking arm to 30 % override."
 [*] "Write a script that closes all airlock doors when pressure drops, and start it."
 [*] "Show the main assembler's queue and add 20 steel plates."
+[*] "Move 500 kg of iron ingots from the cargo bay to the refinery container."
 [/list]
-[b]Updating from v0.1.0?[/b] Download the new adapter too; the v0.2.0 features need it. See the change notes for what's new.
+[b]Updating?[/b] Always download the matching adapter too; v0.3.0 needs adapter 0.5.0. See the change notes for what's new.
 
 [h2]The block[/h2]
 [list]
@@ -23,12 +24,13 @@ Let an AI agent on your own PC (for example Claude Code or Codex) work your ship
 [list]
 [*] List the ships and stations with an interface switched On, and switch between them.
 [*] Read the ship status: block counts, damaged and unfinished blocks, batteries, motion and gravity.
-[*] Browse blocks and inspect a block, its inventory and assembler queues.
-[*] Read and set terminal properties and apply terminal actions on its own grid, subgrids on rotors, hinges and pistons, and grids docked through connectors.
+[*] Browse blocks and inspect a block, its inventory, custom data, air vent pressure and assembler queues.
+[*] Read and set terminal properties (with their ranges and options) and apply terminal actions, also actions that take a value such as Set Radius, on its own grid, subgrids on rotors, hinges and pistons, and grids docked through connectors.
+[*] Move items between containers through the conveyor system.
+[*] Add any recipe an assembler can make to its queue, including modded recipes and assemblers, and remove queue lines again.
 [*] Write, compile and run programmable block scripts. The agent learns whether a script compiled and sees its Echo output; compiler messages only appear in the in-game editor.
-[*] Add supported component recipes to an assembler queue.
 [/list]
-Every action runs in the game and reports what the game actually observed. Moving cargo between containers is not available yet: it is being validated in Survival first.
+None of this needs a programmable block on the grid. Every action runs in the game and reports what the game actually observed.
 
 [h2]Read this before you switch an interface On[/h2]
 [list]

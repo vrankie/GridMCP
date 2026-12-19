@@ -13,11 +13,11 @@ from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
-from ship_tools import ENTITY, EXPERIMENTAL_TOOLS, TOOLS, InvalidArguments, validate_value
+from ship_tools import ENTITY, TOOLS, InvalidArguments, validate_value
 
 
 VERSION = "3"
-ADAPTER_VERSION = "0.4.3"
+ADAPTER_VERSION = "0.5.0"
 MAX_INPUT = 16 * 1024
 # Long text (scripts, custom data) travels in parts that each fit a request record after XML escaping.
 CHUNK_BYTES = 12_000
@@ -33,7 +33,12 @@ HANDOVER_SECONDS = 10.0
 LOCK_FILE = "adapter.lock"
 CLAIM_FILE = "adapter-claim.xml"
 OWNER_FILE = "adapter-owner.xml"
+# The last ship or station selected through any adapter. A new or returning adapter restores it, so a selection
+# survives a handover between MCP sessions and a paused world. The game ignores this file.
+SELECTION_FILE = "adapter-selection.xml"
 CLAIM_FIELDS = frozenset("version client time pid".split())
+SELECTION_FIELDS = frozenset("version interface time".split())
+RESTORE_SECONDS = 2.5
 POLL_SECONDS = 0.06
 STATE_FIELDS = frozenset(
     "version session interface revision sequence tick sampled paired access client available".split()
@@ -335,17 +340,58 @@ class PendingRequest:
         return self.envelope["session"], self.envelope["interface"], int(self.envelope["revision"])
 
 
+def read_selection(path):
+    """Return the remembered interface ID, or None when absent or invalid."""
+    try:
+        raw = read_bounded(path, 1024)
+        if b"<!" in raw:
+            return None
+        root = ET.fromstring(raw, parser=ET.XMLParser(target=ClosedXmlTree()))
+    except (OSError, ET.ParseError, BadRecord, ValueError):
+        return None
+    fields = dict(root.attrib)
+    if (root.tag != "selection" or set(fields) != SELECTION_FIELDS or fields["version"] != VERSION
+            or not NATURAL.fullmatch(fields["time"]) or len(root)):
+        return None
+    try:
+        validate_value("interface", fields["interface"], ENTITY)
+    except InvalidArguments:
+        return None
+    return fields["interface"]
+
+
+def action_parameters(values, number_type):
+    """Encode apply_action values for the game: f: (decimal), i: (integer), s: (text) or b: (boolean)."""
+    encoded = []
+    for value in values:
+        if type(value) is bool:
+            encoded.append("b:" + ("true" if value else "false"))
+        elif isinstance(value, str):
+            encoded.append("s:" + value)
+        elif number_type == "integer":
+            if value != int(value) or not -(2**31) <= value < 2**31:
+                raise BridgeError("invalid_arguments", "With number_type 'integer' every number must be a whole "
+                                  "number that fits in 32 bits.")
+            encoded.append(f"i:{int(value)}")
+        else:
+            number = float(value)
+            if abs(number) > 3.4e38:
+                raise BridgeError("invalid_arguments", "A parameter is outside the range of a decimal number.")
+            encoded.append("f:" + repr(number))
+    return encoded
+
+
 class Bridge:
-    def __init__(self, config=None, experimental=False):
+    def __init__(self, config=None):
         self.config = config
-        # Only validation scripts enable experimental tools; serve.py never does.
-        self.tools = {**TOOLS, **EXPERIMENTAL_TOOLS} if experimental else TOOLS
+        self.tools = TOOLS
         self.client = uuid.uuid4().hex
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._call_lock = threading.Lock()
         self._file_lock = None
         self._owned_since = 0  # time_ns when this adapter took the storage lock
+        self._owned_at = None  # monotonic time of the same moment
         self._took_over_at = None  # monotonic time this adapter took the storage over from another one
         self._standby = False  # released to a newer adapter; take the lock again only when called
         self._wants_lock = False
@@ -410,6 +456,7 @@ class Bridge:
                 self._took_over_at = time.monotonic()
             self._file_lock = fd
             self._owned_since = time.time_ns()
+            self._owned_at = time.monotonic()
             self._standby = self._wants_lock = self._lock_busy = False
         try:
             write_record(storage / OWNER_FILE, self._marker("owner"))
@@ -548,8 +595,11 @@ class Bridge:
                 code = error.payload["code"]
                 message = str(error)
                 with self._lock:
-                    owner, took_over = self._file_lock is not None, self._took_over_at
-                    recently = took_over is not None and time.monotonic() - took_over < 2 * STALE_MS / 1000 + 1
+                    owner = self._file_lock is not None
+                    # The game keeps listing the previous adapter until its contact expires, also when that
+                    # adapter stopped normally just before this one took the storage.
+                    since = max(filter(None, (self._took_over_at, self._owned_at)), default=None)
+                    recently = since is not None and time.monotonic() - since < 2 * STALE_MS / 1000 + 1
                 transient = (
                     code == "storage_in_use"
                     or code == "connecting"
@@ -575,9 +625,14 @@ class Bridge:
         state = self._connect()
         self._reconcile(state, action)
         self._require_current_selection(state)
+        restored = False
+        if state.interface == "0" and action not in ("list_ships", "select_ship"):
+            state = self._restore_selection(state)
+            restored = state.interface != "0"
         selected = state.interface != "0"
         if action == "get_ship_status":
             return {
+                **({"selection_restored": True} if restored else {}),
                 **(state.data if selected else {}),
                 "status": "online" if selected else "no_selection",
                 "interface_id": state.interface, "access": state.access, "adapter_version": ADAPTER_VERSION,
@@ -588,12 +643,67 @@ class Bridge:
         if not selected and not selection_action and action != "list_ships":
             raise BridgeError("no_selection", "Choose an authorized ship or station using list_ships and select_ship.")
         if (tool.mutates_ship or selection_action) and arguments["selection_revision"] != state.revision:
-            raise BridgeError("selection_changed", "Read the current selection revision and try again.")
+            raise BridgeError(
+                "selection_changed",
+                "The selection revision changed (another selection, a grid change, or the adapter restored the "
+                "selection after a pause or session switch). Check interface_id and retry with selection_revision.",
+                interface_id=state.interface, selection_revision=state.revision,
+            )
         if action in TEXT_TOOLS:
             return self._write_text(state, action, arguments)
         if action == "set_property" and type(arguments["value"]) is float:
             arguments = {**arguments, "value": repr(arguments["value"])}
-        return self._exchange(state, action, arguments, tool.mutates_ship)
+        if action == "apply_action":
+            arguments = dict(arguments)
+            number_type = arguments.pop("number_type", "float")
+            if "parameters" in arguments:
+                arguments["parameters"] = action_parameters(arguments["parameters"], number_type)
+        result = self._exchange(state, action, arguments, tool.mutates_ship)
+        if selection_action:
+            self._remember_selection(result.get("interface_id"))
+        return result
+
+    def _remember_selection(self, interface):
+        if self.config is None or not isinstance(interface, str):
+            return
+        try:
+            write_record(self.config.storage_path / SELECTION_FILE,
+                         ET.Element("selection", version=VERSION, interface=interface, time=str(time.time_ns())))
+        except (OSError, BadRecord):
+            pass  # Remembering the selection is a convenience; the selection itself succeeded.
+
+    def _restore_selection(self, state):
+        """Select the remembered ship again after a new game connection; return the state to use."""
+        if self.config is None:
+            return state
+        interface = read_selection(self.config.storage_path / SELECTION_FILE)
+        if interface is None:
+            return state
+        try:
+            catalog = self._exchange(state, "list_ships", {}, False)
+            if not any(ship.get("interface_id") == interface for ship in catalog.get("ships", [])):
+                return state
+            revision = catalog.get("selection_revision")
+            if type(revision) is not int:
+                return state
+            state = self._active()
+            if state.interface != "0" or state.revision != revision:
+                return state
+            self._exchange(state, "select_ship", {"interface_id": interface, "selection_revision": revision}, False)
+            deadline = time.monotonic() + RESTORE_SECONDS
+            while time.monotonic() < deadline:
+                try:
+                    self._require_current_selection(self._active())
+                    current = self._active()
+                    if current.interface == interface:
+                        return current
+                except BridgeError as error:
+                    if error.payload["code"] != "selection_updating":
+                        raise
+                time.sleep(POLL_SECONDS)
+        except BridgeError:
+            pass
+        return self._active()
 
     def _write_text(self, state, action, arguments):
         """Stage long text in parts, then let the game write it to the block in one command."""

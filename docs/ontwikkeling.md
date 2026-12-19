@@ -17,6 +17,7 @@ The [mod source](../mod/) contains the small- and large-grid interface blocks, t
 ./tools/Test-ModAssets.ps1
 python -B -m unittest discover -s server/tests -v
 python -B tools/test_wire.py
+python -B -m unittest companion/test_setup.py
 ```
 
 The adapter tests use temporary files. To run 1,000 simulated file exchanges, set `SESHIP_TRANSPORT_BENCHMARK=1` and run the same unittest command. The fixture tests cover protocol negotiation, discovery, parsing, world connection, selection, revocation and ambiguous writes; the in-game storage path, whitelist, round trip and client integration need a live run (`tools/test_live.py`). The adapter accepts MCP versions 2024-11-05, 2025-03-26, 2025-06-18 and 2025-11-25; mod and adapter must both support [file transport v3](../server/PROTOCOL.md).

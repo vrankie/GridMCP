@@ -77,20 +77,25 @@ Ask in your own words; the agent picks the right tools. It first lists the ships
 | Tools | What they do |
 | --- | --- |
 | `list_ships`, `select_ship`, `get_ship_status` | List your enabled ships and stations, choose one and read its status. |
-| `list_blocks`, `get_block`, `list_inventory`, `get_production_queue` | Browse blocks, their inventories and assembler queues. |
-| `get_block_controls`, `set_property`, `apply_action` | Read and change terminal settings and apply terminal actions. |
-| `read_program`, `write_program`, `write_custom_data`, `run_program` | Read, write and run programmable block scripts. |
-| `queue_components` | Add supported component recipes to an assembler queue. |
+| `list_blocks`, `get_block`, `list_inventory` | Browse blocks and their inventories. |
+| `get_block_controls`, `set_property`, `apply_action` | Read terminal settings with their ranges and options, change them and apply terminal actions, also actions that take a value such as `SetRadius`. |
+| `read_custom_data`, `write_custom_data` | Read and replace the custom data of any terminal block. |
+| `transfer_items` | Move items between inventories through the conveyor system. |
+| `get_production_queue`, `list_recipes`, `queue_components`, `remove_queue_items` | Read an assembler's queue and recipes, add any recipe it can make and remove queue lines. |
+| `read_program`, `write_program`, `run_program` | Read, write and run programmable block scripts. |
 | `get_command_status` | Check the result of an earlier change. |
 
-Changes happen directly in the game, and the agent gets back what the game observed. If your client asks you to approve tools, allow the ones that change your ship (`set_property`, `apply_action`, `write_program`, `write_custom_data`, `run_program`, `queue_components`) only if you want the agent to make changes. Scripts need **In-game scripts** enabled in the world settings. Cargo transfers are not available yet.
+Changes happen directly in the game, and the agent gets back what the game observed. If your client asks you to approve tools, allow the ones that change your ship (`set_property`, `apply_action`, `write_program`, `write_custom_data`, `run_program`, `queue_components`, `remove_queue_items`, `transfer_items`) only if you want the agent to make changes. Scripts need **In-game scripts** enabled in the world settings; nothing else needs a programmable block. Update the GridMCP mod together with the adapter: adapter 0.5.0 needs mod 0.3.0 for `transfer_items`, `list_recipes`, `remove_queue_items`, `read_custom_data` and action parameters.
 
 ## Troubleshooting
 
 - **The agent sees no ships, or gets `access_denied`.** Check that the world is loaded, that at least one interface is switched On, and that `storage_path` points at the folder above. Only one adapter talks to the game at a time. When you start a new MCP session, its first call takes the connection over from the previous session's adapter; this takes up to about three seconds. The previous session gets it back as soon as it is used again.
 - **`storage_in_use`.** Another adapter holds the storage folder and did not hand it over. It is an adapter older than 0.4.1 or a stuck process; `holder_pid` names its process when known. Close that MCP session, or end the process in Task Manager, and try again. From 0.4.1 an adapter also stops by itself when its MCP client exits.
 - **`stale`.** The game sends no new data, usually because the world is paused in the Esc menu or still loading. Resume the world and try again.
-- **`no_selection`.** The agent has not chosen a ship yet; ask it to list your ships and pick one.
+- **`no_selection`.** The agent has not chosen a ship yet; ask it to list your ships and pick one. After a pause or a switch between MCP sessions the adapter selects the last ship again by itself, as long as its interface is still On.
+- **`selection_changed`.** The selection changed since the agent read it, for example after the adapter restored it. The error gives the current `interface_id` and `selection_revision`; the agent retries with those.
+- **`reference_expired`.** A `cell:` block reference from an older version. Ask the agent to find the block again.
+- **`parameter_required`.** The action needs a value, for example `SetRadius` with `parameters: [20]`.
 - **`selection_updating`.** The game is still switching to the new ship. Try again in a moment.
 - **An `unknown` result.** The change may have reached the game. Ask the agent to check the command status and the current state before trying again.
 - **The adapter does not start.** Your configuration file must contain only `storage_path`, as a full path. Older versions used more settings; remove them.

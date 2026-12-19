@@ -3,10 +3,7 @@ param(
     [string] $Name = 'SEShipMcpDev',
     [string] $ModPath = (Join-Path $PSScriptRoot '../mod'),
     # Install while the game shows its main menu (no world loaded); reload the world afterwards.
-    [switch] $AtMainMenu,
-    # Validation only: switch cargo transfers on in the installed copy. The repository and the Workshop build
-    # keep them off until the Survival validation in docs/lokale-test.md has passed.
-    [switch] $EnableCargo
+    [switch] $AtMainMenu
 )
 
 # Copies mod/Data, mod/Models and mod/Textures into the local Space Engineers mod folder, replacing an earlier copy.
@@ -32,17 +29,6 @@ foreach ($part in 'Data', 'Models', 'Textures') {
         Remove-Item -LiteralPath $to -Recurse -Force
     }
     Copy-Item -LiteralPath $from -Destination $target -Recurse
-}
-
-if ($EnableCargo) {
-    $operations = Join-Path $target 'Data/Scripts/SEShipMcp/ShipOperations.cs'
-    $code = [System.IO.File]::ReadAllText($operations)
-    $off = 'internal static readonly bool CargoTransfersValidated = false;'
-    if (([regex]::Matches($code, [regex]::Escape($off))).Count -ne 1) {
-        throw 'Could not find the cargo validation switch in the installed ShipOperations.cs.'
-    }
-    [System.IO.File]::WriteAllText($operations, $code.Replace($off, 'internal static readonly bool CargoTransfersValidated = true;'))
-    Write-Warning 'Cargo transfers are ON in this local test copy only. Reinstall without -EnableCargo afterwards.'
 }
 
 $files = Get-ChildItem -LiteralPath $target -Recurse -File

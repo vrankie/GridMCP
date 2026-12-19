@@ -2,18 +2,26 @@
 
 GridMCP has two parts: the **mod** on the [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3858456865) and the **adapter** from the [GitHub releases](https://github.com/vrankie/GridMCP/releases). Each release names the part it changes. Full release notes are in [release/](release/).
 
-## Unreleased (mod)
+## v0.3.0 – not yet released (mod 0.3.0 and adapter 0.5.0)
 
-In the source code, not yet in the Workshop mod.
+Update the mod and the adapter together. Nothing in this release needs a programmable block.
 
-- `get_block` reports an air vent's room oxygen level (0 to 1), its status, whether it is set to depressurize and whether the room can be pressurized.
-- `get_block` reports a light's radius, intensity and falloff as the terminal shows them; falloff read 0 before.
-- Writing an empty script with `write_program` reports `cleared` instead of claiming that the script compiled.
-- The Ship Companion Interface costs more to build. Large grid: 8 computers and 2 superconductors; small grid: 4 computers and 1 superconductor. Large steel tubes are no longer needed.
-
-## Unreleased (adapter 0.4.3)
-
-- `get_ship_status` reports `adapter_version`, so an agent can tell which adapter it talks to.
+- **New:** `transfer_items` moves items between inventories through the conveyor system, like the terminal. It reports the requested, attempted and observed amounts and refuses a transfer the game has no conveyor route for.
+- **New:** `queue_components` takes every blueprint the assembler can make, as the game decides (`CanUseBlueprint`): all components, also ammunition, tools and modded recipes, on every assembler type including modded assemblers and survival kits. Cooperative and repeat mode are reported instead of refused. Name a recipe by its item, its blueprint subtype or its blueprint ID.
+- **New:** `list_recipes` lists the blueprints an assembler can make, with results, prerequisites and production time. With `include_blocks` it also lists the game's block kits, which queue all components of one block.
+- **New:** `remove_queue_items` removes a queue line (or part of it) by its `queue_id`, or clears the queue.
+- **New:** `read_custom_data` reads the custom data of any terminal block; `get_block` reports its length.
+- **New:** `get_block_controls` reports minimum, maximum, default and step for number properties, the options of drop-down lists, and how many values an action needs.
+- **New:** `apply_action` takes `parameters` for actions such as `SetRadius`, `SetColor` and `SetHudText`. Such an action without a value is refused with `parameter_required`; it was reported as applied while nothing changed.
+- **New:** the selection survives a handover between MCP sessions and a paused world: the adapter selects the last ship again by itself and `get_ship_status` reports `selection_restored`. A write with the old revision gets `selection_changed` with the current `interface_id` and `selection_revision`.
+- **Fixed:** `cell:` references of armour and other cube-only blocks expired after every reselection. They are now `cell:<grid>:<x>:<y>:<z>` and stay valid while the block stays in its cell; a reference in the old format gets `reference_expired`.
+- **Fixed:** `get_block` reports a light's radius, intensity and falloff as the terminal shows them; falloff read 0 before.
+- **Fixed:** writing an empty script reports `cleared` and `compiled: false` instead of claiming that it compiled.
+- **New:** `get_block` reports an air vent's room oxygen level (0 to 1), its status, whether it depressurizes and whether the room can be pressurized.
+- **New:** `get_ship_status` reports `adapter_version` and `mod_version`.
+- **Changed:** the Ship Companion Interface costs more to build. Large grid: 8 computers and 2 superconductors; small grid: 4 computers and 1 superconductor. Large steel tubes are no longer needed.
+- **New:** the [companion folder](companion/README.md): a ready-made project that makes Claude Code or Codex a ship companion, with a setup wizard for its name, language, tone and home ship.
+- **Removed:** the hidden experimental cargo mode and `cargo_transfers_validated` in the status.
 
 ## v0.2.2 – 2026-12-19 (adapter 0.4.2)
 

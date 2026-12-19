@@ -78,6 +78,7 @@ class GameFixture:
         self.contact_sequence = 0
         self.status = status or {}
         self._stop = False
+        self._paused = False
         self._accept = True
         self.requests = []
         self.sequence = 0
@@ -97,6 +98,7 @@ class GameFixture:
         self.max_request = 0
         self.queue = []
         self.commands = {}
+        self.actions = []
         self.rescope_before_command_ack = False
         self.thread = threading.Thread(target=self.run, daemon=True)
 
@@ -114,7 +116,7 @@ class GameFixture:
 
     def run(self):
         while not self._stop:
-            contact = self.read("contact.xml")
+            contact = None if self._paused else self.read("contact.xml")
             if (contact is not None and contact.get("session") == self.session
                     and (not self.client or contact.get("client") == self.client)
                     and int(contact.get("sequence")) > self.contact_sequence):
@@ -195,6 +197,8 @@ class GameFixture:
             self.commands[command_id] = data
         elif action == "apply_action":
             ids = [block.text for block in args["block_ids"]]
+            parameters = [value.text or "" for value in args["parameters"]] if "parameters" in args else None
+            self.actions.append((args["action"].text, parameters))
             data = {"command_id": command_id, "status": "accepted", "action": args["action"].text,
                     "targets": [{"block_id": block_id, "status": "applied"} for block_id in ids]}
         elif action == "get_block_controls":
@@ -225,6 +229,20 @@ class GameFixture:
             argument = args["argument"].text if "argument" in args and args["argument"].text else ""
             data = {"command_id": command_id, "status": "completed", "ran": True,
                     "detailed_info": "Echo: " + argument}
+        elif action == "read_custom_data":
+            block_id = args["block_id"].text
+            text = self.custom_data.get(block_id, "")
+            data = {"block_id": block_id, "custom_data": text, "length": len(text), "truncated": False}
+        elif action == "list_recipes":
+            data = {"assembler_id": args["assembler_id"].text, "recipes": [
+                {"blueprint": "MyObjectBuilder_BlueprintDefinition/SteelPlate", "item": "SteelPlate",
+                 "results": [{"item_type": "MyObjectBuilder_Component/SteelPlate", "amount": "1"}]},
+            ], "total": 1, "next_cursor": None}
+        elif action == "remove_queue_items":
+            removed = list(self.queue) if "all" in args else [self.queue[0]]
+            self.queue = [] if "all" in args else self.queue[1:]
+            data = {"command_id": command_id, "status": "completed", "removed_lines": len(removed),
+                    "queue_size": len(self.queue)}
         elif action == "queue_components":
             count = int(args["quantity"].text)
             self.queue.append((args["component"].text, count))
@@ -321,7 +339,7 @@ class McpTests(unittest.TestCase):
             "get_ship_status", "list_blocks", "get_block", "list_inventory", "get_production_queue",
             "get_command_status", "list_ships", "select_ship", "set_property", "queue_components",
             "get_block_controls", "apply_action", "read_program", "write_program", "write_custom_data",
-            "run_program",
+            "run_program", "read_custom_data", "list_recipes", "remove_queue_items", "transfer_items",
         })
         schemas = json.dumps(discovered["result"]["tools"])
         self.assertNotIn("multiline", schemas)
@@ -358,7 +376,8 @@ class McpTests(unittest.TestCase):
         self.assertTrue(hints["list_blocks"]["readOnlyHint"])
         for name in ("select_ship", "queue_components"):
             self.assertEqual((hints[name]["readOnlyHint"], hints[name]["destructiveHint"]), (False, False))
-        for name in ("set_property", "apply_action", "write_program", "write_custom_data", "run_program"):
+        for name in ("set_property", "apply_action", "write_program", "write_custom_data", "run_program",
+                     "remove_queue_items", "transfer_items"):
             self.assertEqual((hints[name]["readOnlyHint"], hints[name]["destructiveHint"]), (False, True))
 
     def test_action_ids_from_the_game_are_accepted(self):
@@ -596,16 +615,20 @@ class FileTransportTests(unittest.TestCase):
             wait_for(lambda: second._lock_busy)
             started = time.monotonic()
             status = second.call("get_ship_status", {})
-            self.assertEqual((status["status"], status["adapter_version"]), ("no_selection", ADAPTER_VERSION))
-            self.assertLess(time.monotonic() - started, 3.5)
+            # The new session continues with the ship the earlier session had selected.
+            self.assertEqual((status["status"], status["interface_id"], status["adapter_version"]),
+                             ("online", "47", ADAPTER_VERSION))
+            self.assertTrue(status["selection_restored"])
+            self.assertLess(time.monotonic() - started, 6)
             self.assertTrue(second.owner)
             self.assertFalse(first.owner)
             self.assertEqual(game.client, second.client)
             self.assertNotEqual(game.client, old_client)
             ships = second.call("list_ships", {})
             self.assertEqual(len(ships["ships"]), 2)
-            # The earlier session gets the ship back as soon as it is used again.
-            self.assertEqual(first.call("get_ship_status", {})["status"], "no_selection")
+            # The earlier session gets the ship back, still selected, as soon as it is used again.
+            back = first.call("get_ship_status", {})
+            self.assertEqual((back["status"], back["interface_id"]), ("online", "47"))
             self.assertTrue(first.owner)
             self.assertFalse(second.owner)
             self.assertEqual(game.client, first.client)
@@ -665,8 +688,10 @@ class FileTransportTests(unittest.TestCase):
         ))
         bridge = self.bridge()
         wait_for(lambda: bridge._state is not None)
-        with self.assertRaises(BridgeError) as error:
-            bridge.call("get_ship_status", {})
+        with patch("ship_bridge.HANDOVER_SECONDS", 0.5):
+            with self.assertRaises(BridgeError) as error:
+                bridge.call("get_ship_status", {})
+        # A new owner first waits for the game to drop the other client; it never returns that client's data.
         self.assertEqual(error.exception.payload["code"], "access_denied")
         self.assertNotIn("Private", str(error.exception.payload))
         self.assertFalse((self.path / "contact.xml").exists())
@@ -791,31 +816,114 @@ class FileTransportTests(unittest.TestCase):
         wait_for(lambda: bridge._state.session == new_session)
         self.assertIn(SESSION, bridge._retired_sessions)
 
-    def test_unvalidated_cargo_is_never_available(self):
-        with GameFixture(self.path, {"cargo_transfers": True}) as game:
+    def test_cargo_transfers_are_offered(self):
+        with GameFixture(self.path) as game:
             bridge = self.bridge()
             self.connect_and_select(bridge)
-            self.assertNotIn("transfer_items", Server(bridge).tools)
-            with self.assertRaises(BridgeError) as error:
-                bridge.call("transfer_items", {})
-            self.assertEqual(error.exception.payload["code"], "unsupported_action")
-            self.assertEqual(len(game.requests), 1)
-
-    def test_experimental_cargo_tool_is_only_for_validation_scripts(self):
-        with GameFixture(self.path) as game:
-            bridge = Bridge(Configuration(self.path), experimental=True)
-            self.addCleanup(bridge.close)
-            self.connect_and_select(bridge)
-            self.assertNotIn("transfer_items", Server(bridge).tools)
+            server = Server(bridge)
+            server.handle(INITIALIZE)
+            server.handle(INITIALIZED)
+            self.assertIn("transfer_items", server.tools)
             revision = bridge.call("get_ship_status", {})["selection_revision"]
-            arguments = bridge.tools["transfer_items"].validate({
+            moved = payload(server.handle(call("transfer_items", {
                 "source_block_id": "21", "destination_block_id": "22", "item_type": "MyObjectBuilder_Ore/Iron",
                 "stack_id": "7", "amount": "12.5", "unit": "kg", "selection_revision": revision,
-            })
-            moved = bridge.call("transfer_items", arguments)
+            })))
             self.assertEqual(moved["status"], "completed")
             args = {arg.get("name"): arg for arg in game.requests[-1]}
             self.assertEqual((args["amount"].text, args["source_inventory_index"].text), ("12.5", "0"))
+            with self.assertRaises(InvalidArguments):
+                TOOLS["transfer_items"].validate({
+                    "source_block_id": "21", "destination_block_id": "22", "item_type": "Iron", "stack_id": "7",
+                    "amount": "1", "unit": "kg", "selection_revision": revision,
+                })
+
+    def test_action_parameters_are_typed_for_the_game(self):
+        with GameFixture(self.path) as game:
+            bridge = self.bridge()
+            self.connect_and_select(bridge)
+            base = {"block_ids": ["12"], "selection_revision": 2}
+            bridge.call("apply_action", TOOLS["apply_action"].validate({**base, "action": "SetRadius", "parameters": [20]}))
+            bridge.call("apply_action", TOOLS["apply_action"].validate(
+                {**base, "action": "SetColor", "parameters": [255, 0, 0], "number_type": "integer"}))
+            bridge.call("apply_action", TOOLS["apply_action"].validate(
+                {**base, "action": "SetHudText", "parameters": ["Dock <1> & go"]}))
+            bridge.call("apply_action", TOOLS["apply_action"].validate({**base, "action": "OnOff_On"}))
+            self.assertEqual(game.actions, [
+                ("SetRadius", ["f:20.0"]), ("SetColor", ["i:255", "i:0", "i:0"]),
+                ("SetHudText", ["s:Dock <1> & go"]), ("OnOff_On", None),
+            ])
+            self.assertNotIn("number_type", {arg.get("name") for arg in game.requests[-1]})
+            with self.assertRaises(BridgeError) as fraction:
+                bridge.call("apply_action", TOOLS["apply_action"].validate(
+                    {**base, "action": "SetColor", "parameters": [0.5], "number_type": "integer"}))
+            self.assertEqual(fraction.exception.payload["code"], "invalid_arguments")
+            for bad in ([], [1, 2, 3, 4, 5], [{"x": 1}], [float("inf")]):
+                with self.subTest(parameters=bad):
+                    with self.assertRaises(InvalidArguments):
+                        TOOLS["apply_action"].validate({**base, "action": "SetRadius", "parameters": bad})
+
+    def test_custom_data_recipes_and_queue_removal(self):
+        with GameFixture(self.path) as game:
+            bridge = self.bridge()
+            self.connect_and_select(bridge)
+            bridge.call("write_custom_data", {"block_id": "12", "text": "[Lamp]\nMode=warm", "selection_revision": 2})
+            self.assertEqual(bridge.call("read_custom_data", {"block_id": "12"})["custom_data"], "[Lamp]\nMode=warm")
+            recipes = bridge.call("list_recipes", TOOLS["list_recipes"].validate({"assembler_id": "30"}))
+            self.assertEqual(recipes["recipes"][0]["item"], "SteelPlate")
+            for component in ("SteelPlate", "MyObjectBuilder_BlueprintDefinition/Superconductor"):
+                bridge.call("queue_components", {"assembler_id": "30", "component": component, "quantity": 2,
+                                                  "selection_revision": 2})
+            removed = bridge.call("remove_queue_items", {"assembler_id": "30", "queue_id": "1",
+                                                         "selection_revision": 2})
+            self.assertEqual((removed["status"], game.queue), ("completed", [
+                ("MyObjectBuilder_BlueprintDefinition/Superconductor", 2)]))
+            cleared = bridge.call("remove_queue_items", {"assembler_id": "30", "all": True, "selection_revision": 2})
+            self.assertEqual((cleared["queue_size"], game.queue), (0, []))
+
+    def test_selection_is_restored_after_a_new_game_connection(self):
+        with GameFixture(self.path, contact_timeout=0.5) as game:
+            bridge = self.bridge()
+            self.connect_and_select(bridge)
+            self.select(bridge, "48")
+            old_session = game.session
+            # The world pauses long enough for the game to drop the contact and start a new, unselected session.
+            game._paused = True
+            wait_for(lambda: game.session != old_session, seconds=3)
+            game._paused = False
+            wait_for(lambda: bridge._state is not None and bridge._state.session == game.session)
+            status = bridge.call("get_ship_status", {})
+            self.assertEqual((status["interface_id"], status.get("selection_restored")), ("48", True))
+            with self.assertRaises(BridgeError) as stale:
+                bridge.call("set_property", {"block_ids": ["12"], "property": "enabled", "value": True,
+                                             "selection_revision": 3})
+            self.assertEqual(stale.exception.payload["code"], "selection_changed")
+            self.assertEqual(stale.exception.payload["selection_revision"], status["selection_revision"])
+            self.assertEqual(stale.exception.payload["interface_id"], "48")
+
+    def test_a_new_session_right_after_a_normal_exit_waits_for_the_game(self):
+        with GameFixture(self.path, contact_timeout=0.5) as game:
+            first = Bridge(Configuration(self.path))
+            self.connect_and_select(first)
+            first.close()
+            # The game still lists the stopped adapter until its contact expires.
+            second = self.bridge()
+            wait_for(lambda: second._state is not None)
+            status = second.call("get_ship_status", {})
+            self.assertEqual((status["status"], status["interface_id"]), ("online", "47"))
+            self.assertEqual(game.client, second.client)
+
+    def test_nothing_is_restored_when_the_ship_is_gone(self):
+        with GameFixture(self.path, contact_timeout=0.5) as game:
+            bridge = self.bridge()
+            self.connect_and_select(bridge)
+            old_session = game.session
+            del game.enabled_interfaces["47"]
+            game._paused = True
+            wait_for(lambda: game.session != old_session, seconds=3)
+            game._paused = False
+            wait_for(lambda: bridge._state is not None and bridge._state.session == game.session)
+            self.assertEqual(bridge.call("get_ship_status", {})["status"], "no_selection")
 
     @unittest.skipUnless(os.environ.get("SESHIP_TRANSPORT_BENCHMARK") == "1", "opt-in fixture benchmark")
     def test_thousand_file_round_trips(self):

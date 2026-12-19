@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using Sandbox.Definitions;
 using Sandbox.ModAPI;
 using Sandbox.ModAPI.Ingame;
 using VRage;
@@ -19,23 +20,9 @@ namespace SEShipMcp
 {
     internal sealed partial class ShipData
     {
-        internal static readonly bool CargoTransfersValidated = false;
         private const int MaxQueueEntries = 100;
         private const int MaxInventoryStacks = 10000;
-        private static readonly Dictionary<string, string> Blueprints = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            { "SteelPlate", "SteelPlate" },
-            { "Construction", "ConstructionComponent" },
-            { "Girder", "GirderComponent" },
-            { "MetalGrid", "MetalGrid" },
-            { "InteriorPlate", "InteriorPlate" },
-            { "SmallTube", "SmallTube" },
-            { "LargeTube", "LargeTube" },
-            { "Motor", "MotorComponent" },
-            { "Display", "Display" },
-            { "BulletproofGlass", "BulletproofGlass" },
-            { "Computer", "ComputerComponent" }
-        };
+        private const int MaxRecipeResults = 8;
 
         private sealed class ProductionOrder
         {
@@ -44,6 +31,15 @@ namespace SEShipMcp
             public MyDefinitionId Blueprint;
             public int Quantity;
             public string QueueSignature;
+        }
+
+        private sealed class QueueRemovalOrder
+        {
+            public string Id;
+            public IMyAssembler Assembler;
+            public bool All;
+            public uint ItemId;
+            public MyFixedPoint? Runs;
         }
 
         private sealed class CargoOrder
@@ -77,6 +73,7 @@ namespace SEShipMcp
                 case "write_text": return PrepareText(args, scope);
                 case "run_program": return PrepareRun(args, scope);
                 case "queue_components": return PrepareProduction(args, scope);
+                case "remove_queue_items": return PrepareQueueRemoval(args, scope);
                 case "transfer_items": return PrepareCargo(args, scope);
                 default: throw Error("unsupported_operation", "Unknown ship operation.");
             }
@@ -104,6 +101,9 @@ namespace SEShipMcp
             var production = operation.State as ProductionOrder;
             if (production != null)
                 return ExecuteProduction(production, scope);
+            var removal = operation.State as QueueRemovalOrder;
+            if (removal != null)
+                return ExecuteQueueRemoval(removal, scope);
             var cargo = operation.State as CargoOrder;
             if (cargo != null)
                 return ExecuteCargo(cargo, scope);
@@ -131,6 +131,9 @@ namespace SEShipMcp
             var production = operation.State as ProductionOrder;
             if (production != null)
                 return CanObserveBlock(production.Assembler, scope);
+            var removal = operation.State as QueueRemovalOrder;
+            if (removal != null)
+                return CanObserveBlock(removal.Assembler, scope);
             var cargo = operation.State as CargoOrder;
             return cargo != null &&
                 CanObserveInventory(cargo.SourceBlock, cargo.SourceIndex, cargo.Source, scope) &&
@@ -180,11 +183,18 @@ namespace SEShipMcp
             var queue = ProductionQueue(assembler);
             var rows = new List<object>();
             for (int i = 0; i < queue.Count && i < MaxQueueEntries; i++)
-                rows.Add(Data("queue_id", queue[i].ItemId.ToString(Culture), "blueprint", queue[i].BlueprintId.ToString(),
-                    "run_count", Fixed(queue[i].Amount)));
+            {
+                var row = Data("queue_id", queue[i].ItemId.ToString(Culture), "blueprint", queue[i].BlueprintId.ToString(),
+                    "run_count", Fixed(queue[i].Amount));
+                var blueprint = MyDefinitionManager.Static.GetBlueprintDefinition(queue[i].BlueprintId);
+                if (blueprint != null)
+                    row["name"] = Text(blueprint.DisplayNameText);
+                rows.Add(row);
+            }
             return Data("assembler_id", Id(assembler.EntityId), "mode", assembler.Mode.ToString(), "enabled", assembler.Enabled,
                 "working", assembler.IsWorking, "activity", ProductionActivity(assembler, queue.Count), "queue", rows,
-                "queue_size", queue.Count, "truncated", queue.Count > rows.Count, "progress_fraction", assembler.CurrentProgress);
+                "queue_size", queue.Count, "truncated", queue.Count > rows.Count, "progress_fraction", assembler.CurrentProgress,
+                "cooperative", assembler.CooperativeMode, "repeat", assembler.Repeating);
         }
 
         private static string ProductionActivity(IMyAssembler assembler, int count)
@@ -206,31 +216,161 @@ namespace SEShipMcp
             return signature.ToString();
         }
 
+        // ---- Recipes: every blueprint the game lets this assembler use, vanilla or modded ---------------
+
+        private static bool HasResults(MyBlueprintDefinitionBase blueprint)
+        {
+            return blueprint != null && blueprint.Results != null && blueprint.Results.Length > 0;
+        }
+
+        private static List<MyBlueprintDefinitionBase> UsableBlueprints(IMyAssembler assembler)
+        {
+            var usable = new List<MyBlueprintDefinitionBase>();
+            foreach (var blueprint in MyDefinitionManager.Static.GetBlueprintDefinitions())
+                if (HasResults(blueprint) && assembler.CanUseBlueprint(blueprint.Id))
+                    usable.Add(blueprint);
+            usable.Sort((a, b) => string.CompareOrdinal(a.Id.ToString(), b.Id.ToString()));
+            return usable;
+        }
+
+        // Accepts a blueprint ID ("MyObjectBuilder_BlueprintDefinition/ConstructionComponent"), a blueprint subtype
+        // ("ConstructionComponent"), or the item it makes ("Construction", "MyObjectBuilder_Component/Construction").
+        private static MyBlueprintDefinitionBase ResolveBlueprint(IMyAssembler assembler, string name)
+        {
+            var byResult = new List<MyBlueprintDefinitionBase>();
+            foreach (var blueprint in UsableBlueprints(assembler))
+            {
+                if (blueprint.Id.ToString() == name || blueprint.Id.SubtypeName == name)
+                    return blueprint;
+                if (blueprint.Results.Length == 1 &&
+                    (blueprint.Results[0].Id.SubtypeName == name || blueprint.Results[0].Id.ToString() == name))
+                    byResult.Add(blueprint);
+            }
+            if (byResult.Count > 1)
+            {
+                var components = new List<MyBlueprintDefinitionBase>();
+                foreach (var blueprint in byResult)
+                    if (blueprint.Results[0].Id.TypeId.ToString() == "MyObjectBuilder_Component")
+                        components.Add(blueprint);
+                if (components.Count == 1)
+                    return components[0];
+                var names = new List<string>();
+                foreach (var blueprint in byResult)
+                    names.Add(blueprint.Id.ToString());
+                throw Error("ambiguous_recipe", "Several blueprints make '" + Text(name) + "': " +
+                    Text(string.Join(", ", names)) + ". Pass the blueprint ID.");
+            }
+            if (byResult.Count == 1)
+                return byResult[0];
+            throw Error("unsupported_recipe", "This assembler has no blueprint for '" + Text(name) +
+                "'. Use list_recipes for the blueprints it can make.");
+        }
+
+        private static List<object> RecipeItems(MyBlueprintDefinitionBase.Item[] items)
+        {
+            var rows = new List<object>();
+            if (items == null)
+                return rows;
+            for (int i = 0; i < items.Length && i < MaxRecipeResults; i++)
+                rows.Add(Data("item_type", items[i].Id.ToString(), "amount", Fixed(items[i].Amount)));
+            return rows;
+        }
+
+        // The game also has a blueprint per block ("AirVent/(null)") that queues all of that block's components.
+        private static bool IsBlockKit(MyBlueprintDefinitionBase blueprint)
+        {
+            return blueprint.Id.SubtypeName.IndexOf('/') >= 0;
+        }
+
+        private static string RecipeName(MyBlueprintDefinitionBase blueprint)
+        {
+            // Block kits carry the block's tooltip in their display name; keep only the first line.
+            var name = blueprint.DisplayNameText ?? "";
+            int end = name.IndexOfAny(new[] { '\n', '\r' });
+            return Text(end >= 0 ? name.Substring(0, end) : name).Trim();
+        }
+
+        private static Dictionary<string, object> RecipeRow(MyBlueprintDefinitionBase blueprint)
+        {
+            var row = Data("blueprint", blueprint.Id.ToString(), "name", RecipeName(blueprint),
+                "kind", IsBlockKit(blueprint) ? "block" : "item",
+                "results", RecipeItems(blueprint.Results), "prerequisites", RecipeItems(blueprint.Prerequisites),
+                "production_time_s", blueprint.BaseProductionTimeInSeconds);
+            if (blueprint.Results.Length == 1)
+                row["item"] = blueprint.Results[0].Id.SubtypeName;
+            return row;
+        }
+
+        private Dictionary<string, object> ListRecipes(Dictionary<string, object> args, ShipScope scope)
+        {
+            string id = ReadString(args, "assembler_id", 20);
+            string name = ReadString(args, "name", 128, "");
+            bool blocks = ReadBool(args, "include_blocks", false);
+            int size = ReadInt(args, "page_size", 1, 100, 50);
+            var assembler = FindAssembler(id, scope);
+            string query = id + "\n" + name + "\n" + blocks;
+            var page = GetCursor(args, "recipes", query);
+            if (page == null)
+            {
+                var ids = new List<string>();
+                foreach (var blueprint in UsableBlueprints(assembler))
+                {
+                    if (!blocks && IsBlockKit(blueprint))
+                        continue;
+                    if (name.Length > 0 && !Contains(blueprint.Id.ToString(), name) &&
+                        !Contains(blueprint.DisplayNameText, name) &&
+                        !(blueprint.Results.Length == 1 && Contains(blueprint.Results[0].Id.ToString(), name)))
+                        continue;
+                    ids.Add(blueprint.Id.ToString());
+                }
+                page = new PageCursor { Kind = "recipes", Query = query, Ids = ids };
+            }
+            var rows = new List<object>();
+            int next = page.Offset;
+            while (next < page.Ids.Count && rows.Count < size)
+            {
+                MyDefinitionId blueprintId;
+                if (!MyDefinitionId.TryParse(page.Ids[next++], out blueprintId))
+                    continue;
+                var blueprint = MyDefinitionManager.Static.GetBlueprintDefinition(blueprintId);
+                if (HasResults(blueprint) && assembler.CanUseBlueprint(blueprint.Id))
+                    rows.Add(RecipeRow(blueprint));
+            }
+            return Data("assembler_id", id, "recipes", rows, "total", page.Ids.Count, "next_cursor", NextCursor(page, next),
+                "selection_revision", scope.Revision, "simulation_tick", scope.Tick);
+        }
+
+        // ---- Queue changes -----------------------------------------------------------------------------
+
         private ShipOperation PrepareProduction(Dictionary<string, object> args, ShipScope scope)
         {
             CheckArgs(args, "assembler_id", "component", "quantity", "selection_revision");
             string id = ReadString(args, "assembler_id", 20);
-            string component = ReadString(args, "component", 48);
-            string subtype;
-            if (!Blueprints.TryGetValue(component, out subtype))
-                throw Error("unsupported_recipe", "The requested component is outside the reviewed recipe allowlist.");
+            string component = ReadString(args, "component", 160);
             int quantity = ReadInt(args, "quantity", 1, 100000);
-            var blueprint = MyDefinitionId.Parse("MyObjectBuilder_BlueprintDefinition/" + subtype);
             var assembler = FindAssembler(id, scope);
-            CheckProduction(assembler, blueprint, scope);
+            CheckAssembler(assembler);
+            var blueprint = ResolveBlueprint(assembler, component);
+            VerifyIsolatedNetwork(scope);
             var queue = ProductionQueue(assembler);
-            var order = new ProductionOrder { Id = id, Assembler = assembler, Blueprint = blueprint,
+            var order = new ProductionOrder { Id = id, Assembler = assembler, Blueprint = blueprint.Id,
                 Quantity = quantity, QueueSignature = QueueSignature(queue) };
             return new ShipOperation { State = order };
         }
 
+        // Any assembler type, including modded ones and survival kits: the game decides which blueprints
+        // it can use. Cooperative and repeat modes are the player's choice and are reported, not refused.
+        private static void CheckAssembler(IMyAssembler assembler)
+        {
+            if (!assembler.IsFunctional)
+                throw Error("assembler_unavailable", "The assembler is not fully built or is damaged.");
+            if (assembler.Mode != MyAssemblerMode.Assembly)
+                throw Error("assembler_unavailable", "The assembler is in disassembly mode; switch it to assembly in the game first.");
+        }
+
         private void CheckProduction(IMyAssembler assembler, MyDefinitionId blueprint, ShipScope scope)
         {
-            string subtype = assembler.BlockDefinition.SubtypeName;
-            if (subtype != "LargeAssembler" && subtype != "BasicAssembler" && subtype != "LargeAssemblerIndustrial")
-                throw Error("unsupported_target", "This assembler definition is outside the reviewed allowlist.");
-            if (!assembler.IsFunctional || assembler.Mode != MyAssemblerMode.Assembly || assembler.CooperativeMode || assembler.Repeating)
-                throw Error("assembler_unavailable", "Use a functional assembler in assembly mode with cooperative and repeat modes off.");
+            CheckAssembler(assembler);
             if (!assembler.CanUseBlueprint(blueprint))
                 throw Error("unsupported_recipe", "The selected assembler cannot use this blueprint.");
             VerifyIsolatedNetwork(scope);
@@ -263,11 +403,74 @@ namespace SEShipMcp
                     merged = false;
                 }
             }
-            return Data("status", appended || merged ? "accepted" : "unknown", "requested_units", order.Quantity,
+            var blueprint = MyDefinitionManager.Static.GetBlueprintDefinition(order.Blueprint);
+            var data = Data("status", appended || merged ? "accepted" : "unknown", "requested_units", order.Quantity,
                 "assembler_id", order.Id, "blueprint", order.Blueprint.ToString(), "run_count", order.Quantity,
                 "activity", ProductionActivity(assembler, after.Count),
                 "queue_observation", appended ? "appended" : merged ? "merged" : "unattributed",
                 "delivery", "unverified");
+            if (HasResults(blueprint))
+                data["results_per_run"] = RecipeItems(blueprint.Results);
+            if (appended || merged)
+                data["queue_id"] = after[after.Count - 1].ItemId.ToString(Culture);
+            return data;
+        }
+
+        private ShipOperation PrepareQueueRemoval(Dictionary<string, object> args, ShipScope scope)
+        {
+            CheckArgs(args, "assembler_id", "queue_id", "run_count", "all", "selection_revision");
+            var order = new QueueRemovalOrder { Id = ReadString(args, "assembler_id", 20), All = ReadBool(args, "all", false) };
+            bool line = args.ContainsKey("queue_id");
+            if (order.All == line || (order.All && args.ContainsKey("run_count")))
+                throw Error("invalid_arguments", "Pass either queue_id (with an optional run_count) or all = true.");
+            order.Assembler = FindAssembler(order.Id, scope);
+            if (line)
+            {
+                if (!uint.TryParse(ReadString(args, "queue_id", 10), NumberStyles.None, Culture, out order.ItemId))
+                    throw Error("invalid_arguments", "Invalid queue_id.");
+                if (args.ContainsKey("run_count"))
+                    order.Runs = (MyFixedPoint)ReadInt(args, "run_count", 1, 100000);
+                QueueIndex(ProductionQueue(order.Assembler), order.ItemId);
+            }
+            return new ShipOperation { State = order };
+        }
+
+        private static int QueueIndex(List<MyProductionItem> queue, uint itemId)
+        {
+            for (int i = 0; i < queue.Count; i++)
+                if (queue[i].ItemId == itemId)
+                    return i;
+            throw Error("queue_item_unavailable", "The assembler queue has no line with this queue_id. Read the queue again.");
+        }
+
+        private Dictionary<string, object> ExecuteQueueRemoval(QueueRemovalOrder order, ShipScope scope)
+        {
+            var assembler = FindAssembler(order.Id, scope);
+            if (!ReferenceEquals(assembler, order.Assembler))
+                throw Error("target_changed", "The assembler changed before execution.");
+            var before = ProductionQueue(assembler);
+            if (order.All)
+            {
+                assembler.ClearQueue();
+                var remaining = ProductionQueue(assembler).Count;
+                return Data("status", remaining == 0 ? "completed" : before.Count > remaining ? "partial" : "unknown",
+                    "assembler_id", order.Id, "removed_lines", before.Count - remaining, "queue_size", remaining,
+                    "activity", ProductionActivity(assembler, remaining));
+            }
+            int index = QueueIndex(before, order.ItemId);
+            var line = before[index];
+            var runs = order.Runs.HasValue && order.Runs.Value < line.Amount ? order.Runs.Value : line.Amount;
+            assembler.RemoveQueueItem(index, runs);
+            var after = ProductionQueue(assembler);
+            MyFixedPoint left = 0;
+            foreach (var item in after)
+                if (item.ItemId == order.ItemId)
+                    left = item.Amount;
+            var removed = line.Amount - left;
+            return Data("status", removed == runs ? "completed" : removed > 0 ? "partial" : "unknown",
+                "assembler_id", order.Id, "queue_id", order.ItemId.ToString(Culture), "blueprint", line.BlueprintId.ToString(),
+                "removed_runs", Fixed(removed), "remaining_runs", Fixed(left), "queue_size", after.Count,
+                "activity", ProductionActivity(assembler, after.Count));
         }
 
         private static VRage.Game.ModAPI.Ingame.IMyInventory FindInventory(BlockEntry entry, int index)
@@ -349,8 +552,6 @@ namespace SEShipMcp
 
         private ShipOperation PrepareCargo(Dictionary<string, object> args, ShipScope scope)
         {
-            if (!CargoTransfersValidated)
-                throw Error("capability_unavailable", "Cargo transfers require Survival conveyor validation on this release.");
             CheckArgs(args, "source_block_id", "source_inventory_index", "destination_block_id", "destination_inventory_index",
                 "item_type", "stack_id", "amount", "unit", "up_to", "selection_revision");
             var order = new CargoOrder
@@ -468,8 +669,6 @@ namespace SEShipMcp
 
         private Dictionary<string, object> ExecuteCargo(CargoOrder order, ShipScope scope)
         {
-            if (!CargoTransfersValidated)
-                throw Error("capability_unavailable", "Cargo transfers require Survival conveyor validation on this release.");
             if (!ReferenceEquals(FindInventory(FindBlock(order.SourceId, scope), order.SourceIndex), order.Source) ||
                 !ReferenceEquals(FindInventory(FindBlock(order.DestinationId, scope), order.DestinationIndex), order.Destination))
                 throw Error("target_changed", "An inventory changed before execution.");

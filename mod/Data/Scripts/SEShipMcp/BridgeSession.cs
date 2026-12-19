@@ -320,6 +320,8 @@ namespace SEShipMcp
                 case "get_production_queue":
                 case "get_block_controls":
                 case "read_program":
+                case "read_custom_data":
+                case "list_recipes":
                     return _ship.Read(request.Action, request.Arguments, _scope);
                 case "get_command_status":
                     return CommandStatus(request.Arguments);
@@ -329,6 +331,7 @@ namespace SEShipMcp
                 case "write_text":
                 case "run_program":
                 case "queue_components":
+                case "remove_queue_items":
                 case "transfer_items":
                     return RunCommand(request);
                 default:
@@ -363,8 +366,6 @@ namespace SEShipMcp
 
         private Dictionary<string, object> RunCommand(BridgeEnvelope request)
         {
-            if (request.Action == "transfer_items" && !ShipData.CargoTransfersValidated)
-                throw new ShipCommandException("capability_unavailable", "Cargo transfers have not passed runtime validation.");
             var operation = _ship.Prepare(request.Action, request.Arguments, _scope);
             var now = BridgeWire.Now();
             if (now < _lastClock || !ContactIsFresh(now) || request.Expires <= now)

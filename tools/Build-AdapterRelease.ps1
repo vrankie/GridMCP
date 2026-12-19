@@ -6,7 +6,7 @@ param(
 )
 
 # Packs the local MCP adapter for a GitHub release: dist/GridMCP-adapter-<version>.zip with one top folder,
-# GridMCP-adapter, holding the server source, protocol, skill, tests and the license.
+# GridMCP-adapter, holding the server source, protocol, skill, tests, the companion folder and the license.
 
 $ErrorActionPreference = 'Stop'
 
@@ -32,6 +32,12 @@ Get-ChildItem -LiteralPath $server -Recurse -File |
         Copy-Item -LiteralPath $_.FullName -Destination $dest
     }
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $stage
+$companion = Join-Path $stage 'companion'
+New-Item -ItemType Directory -Path $companion | Out-Null
+# Only the template: never a character, memory or client configuration written by the wizard.
+foreach ($name in 'README.md', 'AGENTS.md', 'CLAUDE.md', 'character.example.md', 'setup.py', 'test_setup.py', '.gitignore') {
+    Copy-Item -LiteralPath (Join-Path $root "companion/$name") -Destination $companion
+}
 Set-Content -LiteralPath (Join-Path $stage 'VERSION') -Value $Version -NoNewline
 
 Compress-Archive -Path $stage -DestinationPath $zip

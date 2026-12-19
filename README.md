@@ -14,6 +14,7 @@ Everything stays on your computer. The agent talks to a small local adapter thro
 - “Open the hangar doors and set the thrusters on the docking arm to 30 % override.”
 - “Write a script for the programmable block that closes all airlock doors when pressure drops, and start it.”
 - “Add 20 steel plates to the assembler queue and check whether production starts.”
+- “Move 500 kg of iron ingots from the cargo bay to the refinery container.”
 
 ## What you need
 
@@ -29,6 +30,8 @@ Everything stays on your computer. The agent talks to a small local adapter thro
 3. Download the adapter from the [latest release](https://github.com/vrankie/GridMCP/releases/latest), unpack it and follow its README to connect your MCP client.
 4. Ask your agent to list your ships, pick one and start asking questions.
 
+Want a companion with its own name and character on board? The [companion folder](companion/README.md) is a ready-made project for Claude Code or Codex with a setup wizard.
+
 ## The block
 
 - An airtight full cube for large and small grids that mounts on every face, with paintable armour panels. The screen and status lights follow the block's working state.
@@ -40,12 +43,13 @@ Everything stays on your computer. The agent talks to a small local adapter thro
 
 - List the ships and stations with an interface switched On, and switch between them.
 - Read the ship status: block counts, damaged and unfinished blocks, batteries, motion and gravity.
-- Browse blocks and inspect a block, its inventory and assembler queues.
-- Read and set terminal properties (on/off, ranges, overrides, colours, LCD text …) and apply terminal actions (open doors, trigger timers, lock connectors …).
+- Browse blocks and inspect a block, its inventory, its custom data, air vent pressure and assembler queues.
+- Read and set terminal properties (on/off, ranges, overrides, colours, LCD text …) with their ranges and options, and apply terminal actions (open doors, trigger timers, lock connectors, set a radius or colour …).
+- Move items between containers through the conveyor system.
+- Add any recipe an assembler can make to its queue, including modded ones, and remove queue lines again.
 - Write a script into a programmable block, set its custom data and run it with an argument. The agent sees whether it compiled and the script's Echo output; compiler messages are shown in the in-game editor.
-- Add supported component recipes to an assembler queue.
 
-Every action runs in the game and reports what the game actually observed. Cargo transfers are not available yet.
+None of this needs a programmable block on the grid. Every action runs in the game and reports what the game actually observed.
 
 ## Good to know
 

@@ -2,7 +2,9 @@
 param(
     [string] $GamePath = (Join-Path ${env:ProgramFiles(x86)} 'Steam/steamapps/common/SpaceEngineers'),
     [string] $ScriptsPath = (Join-Path $PSScriptRoot '../mod/Data/Scripts/SEShipMcp'),
-    [string] $FrameworkPath = (Join-Path ${env:ProgramFiles(x86)} 'Reference Assemblies/Microsoft/Framework/.NETFramework/v4.7.1')
+    [string] $FrameworkPath = (Join-Path ${env:ProgramFiles(x86)} 'Reference Assemblies/Microsoft/Framework/.NETFramework/v4.7.1'),
+    # Optional: keep the compiled assembly here, for example to compare its game API references.
+    [string] $KeepAssembly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -56,6 +58,9 @@ try {
         throw "C# compilation failed with exit code $LASTEXITCODE."
     }
     Write-Output "Compiled $($sources.Count) C# source file(s) against $gameBin."
+    if ($KeepAssembly) {
+        Copy-Item -LiteralPath $outputPath -Destination $KeepAssembly -Force
+    }
 }
 finally {
     if (Test-Path -LiteralPath $outputPath) {
