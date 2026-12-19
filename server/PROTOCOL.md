@@ -1,6 +1,6 @@
 # Local file transport v3
 
-One game world and one stdio adapter use a dedicated directory created by the game's local storage API. The adapter acquires a process-lifetime lock on `adapter.lock`. The game owns snapshots and acknowledgements. The adapter owns contact and request files.
+One game world and one stdio adapter use a dedicated directory created by the game's local storage API. Only the adapter that holds the lock on `adapter.lock` writes contact and request files; it records its client and process ID in `adapter-owner.xml`. An adapter that is called without the lock writes `adapter-claim.xml` (`version`, `client`, `time` in Unix nanoseconds, `pid`). The owner releases the lock when a claim from another client is newer than its own acquisition and no call is in progress, and takes it back only after a claim of its own. The game pairs the new adapter once the previous contact expires. An adapter also exits when the process that started it has exited. The game owns snapshots and acknowledgements. The adapter owns contact and request files.
 
 | Record | Location | Limit | Update |
 | --- | --- | --- | --- |

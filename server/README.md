@@ -78,7 +78,9 @@ Changes happen directly in the game, and the agent gets back what the game obser
 
 ## Troubleshooting
 
-- **The agent sees no ships, or gets `access_denied`.** Check that the world is loaded, that at least one interface is switched On, and that `storage_path` points at the folder above. Only one adapter can be connected at a time: close other MCP clients that use GridMCP.
+- **The agent sees no ships, or gets `access_denied`.** Check that the world is loaded, that at least one interface is switched On, and that `storage_path` points at the folder above. Only one adapter talks to the game at a time. When you start a new MCP session, its first call takes the connection over from the previous session's adapter; this takes up to about three seconds. The previous session gets it back as soon as it is used again.
+- **`storage_in_use`.** Another adapter holds the storage folder and did not hand it over. It is an adapter older than 0.4.1 or a stuck process; `holder_pid` names its process when known. Close that MCP session, or end the process in Task Manager, and try again. From 0.4.1 an adapter also stops by itself when its MCP client exits.
+- **`stale`.** The game sends no new data, usually because the world is paused in the Esc menu or still loading. Resume the world and try again.
 - **`no_selection`.** The agent has not chosen a ship yet; ask it to list your ships and pick one.
 - **`selection_updating`.** The game is still switching to the new ship. Try again in a moment.
 - **An `unknown` result.** The change may have reached the game. Ask the agent to check the command status and the current state before trying again.

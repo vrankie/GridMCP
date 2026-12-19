@@ -25,6 +25,14 @@ MAX_OUTPUT = 1024 * 1024
 STALE_MS = 3000
 ACK_WAIT_SECONDS = 2.5
 HEARTBEAT_SECONDS = 0.5
+# Only one adapter may talk to the game. A newer MCP session takes over from an older one when it calls a tool:
+# it writes a claim, the owner releases the storage lock, and the game pairs the new adapter once the old
+# contact has expired (STALE_MS). A call waits up to HANDOVER_SECONDS for this.
+HANDOVER_SECONDS = 10.0
+LOCK_FILE = "adapter.lock"
+CLAIM_FILE = "adapter-claim.xml"
+OWNER_FILE = "adapter-owner.xml"
+CLAIM_FIELDS = frozenset("version client time pid".split())
 POLL_SECONDS = 0.06
 STATE_FIELDS = frozenset(
     "version session interface revision sequence tick sampled paired access client available".split()
@@ -268,23 +276,47 @@ def write_record(path, root):
             temporary.unlink(missing_ok=True)
 
 
+class LockBusy(OSError):
+    """Another adapter process holds the storage lock."""
+
+
 def acquire_lock(path):
     checked_path(path)
     fd = os.open(path, os.O_CREAT | os.O_RDWR | getattr(os, "O_BINARY", 0), 0o600)
     try:
         check_stat(os.fstat(fd), directory=False)
-        if os.name == "nt":
-            import msvcrt
+        try:
+            if os.name == "nt":
+                import msvcrt
 
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
 
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise LockBusy(str(error)) from None
     except OSError:
         os.close(fd)
         raise
     return fd
+
+
+def read_marker(path):
+    """Read a claim or owner record written by an adapter; None when absent or invalid."""
+    try:
+        raw = read_bounded(path, 1024)
+        if b"<!" in raw:
+            return None
+        root = ET.fromstring(raw, parser=ET.XMLParser(target=ClosedXmlTree()))
+    except (OSError, ET.ParseError, BadRecord, ValueError):
+        return None
+    fields = dict(root.attrib)
+    if (root.tag not in ("claim", "owner") or set(fields) != CLAIM_FIELDS or fields["version"] != VERSION
+            or not GUID.fullmatch(fields["client"]) or not NATURAL.fullmatch(fields["time"])
+            or not NATURAL.fullmatch(fields["pid"]) or len(root)):
+        return None
+    return fields
 
 
 @dataclass(frozen=True)
@@ -310,7 +342,13 @@ class Bridge:
         self.client = uuid.uuid4().hex
         self._stop = threading.Event()
         self._lock = threading.Lock()
+        self._call_lock = threading.Lock()
         self._file_lock = None
+        self._owned_since = 0  # time_ns when this adapter took the storage lock
+        self._took_over_at = None  # monotonic time this adapter took the storage over from another one
+        self._standby = False  # released to a newer adapter; take the lock again only when called
+        self._wants_lock = False
+        self._lock_busy = False
         self._thread = None
         self._state = None
         self._retired_sessions = deque(maxlen=32)
@@ -326,10 +364,16 @@ class Bridge:
 
     def close(self):
         self._stop.set()
-        if self._thread is not None:
+        if self._thread is not None and self._thread is not threading.current_thread():
             self._thread.join()
-        if self._file_lock is not None:
-            os.close(self._file_lock)
+        with self._lock:
+            fd, self._file_lock = self._file_lock, None
+        if fd is not None:
+            os.close(fd)
+
+    @property
+    def owner(self):
+        return self._file_lock is not None
 
     def _heartbeat(self):
         storage = self.config.storage_path
@@ -337,10 +381,12 @@ class Bridge:
         while not self._stop.is_set():
             try:
                 if self._file_lock is None:
-                    self._file_lock = acquire_lock(storage / "adapter.lock")
+                    self._take_lock(storage)
+                elif self._claimed_by_other(storage):
+                    self._release(storage)
                 self._refresh_state(storage)
                 tick = time.monotonic()
-                if tick >= next_contact and self._send_contact(storage):
+                if self._file_lock is not None and tick >= next_contact and self._send_contact(storage):
                     next_contact = tick + HEARTBEAT_SECONDS
             except FileNotFoundError:
                 pass
@@ -348,6 +394,62 @@ class Bridge:
                 with self._lock:
                     self._storage_error = True
             self._stop.wait(POLL_SECONDS)
+
+    def _take_lock(self, storage):
+        if self._standby and not self._wants_lock:
+            return
+        try:
+            fd = acquire_lock(storage / LOCK_FILE)
+        except LockBusy:
+            with self._lock:
+                self._lock_busy = True
+            return
+        with self._lock:
+            if self._wants_lock or self._lock_busy:
+                self._took_over_at = time.monotonic()
+            self._file_lock = fd
+            self._owned_since = time.time_ns()
+            self._standby = self._wants_lock = self._lock_busy = False
+        try:
+            write_record(storage / OWNER_FILE, self._marker("owner"))
+        except (OSError, BadRecord):
+            pass  # The owner record only improves error messages.
+
+    def _marker(self, tag):
+        return ET.Element(tag, version=VERSION, client=self.client, time=str(time.time_ns()), pid=str(os.getpid()))
+
+    def _claimed_by_other(self, storage):
+        claim = read_marker(storage / CLAIM_FILE)
+        return claim is not None and claim["client"] != self.client and int(claim["time"]) > self._owned_since
+
+    def _release(self, storage):
+        # Finish a call in progress first; the newer adapter keeps waiting meanwhile.
+        if not self._call_lock.acquire(blocking=False):
+            return
+        try:
+            with self._lock:
+                fd, self._file_lock = self._file_lock, None
+                self._standby = True
+                self._wants_lock = False
+                self._state = None
+                self._pending = None
+                self._selection_ack = None
+            os.close(fd)
+        finally:
+            self._call_lock.release()
+
+    def _claim(self):
+        """Ask the adapter that holds the storage to hand it over to this one."""
+        with self._lock:
+            self._wants_lock = True
+        write_record(self.config.storage_path / CLAIM_FILE, self._marker("claim"))
+
+    def holder(self):
+        """Describe the adapter that holds the storage, for error messages."""
+        owner = read_marker(self.config.storage_path / OWNER_FILE) if self.config else None
+        if owner is None or owner["client"] == self.client:
+            return {}
+        return {"holder_pid": int(owner["pid"])}
 
     def _refresh_state(self, storage):
         states = []
@@ -402,11 +504,23 @@ class Bridge:
             if self._incompatible:
                 raise BridgeError("incompatible_version", "The game bridge uses an incompatible transport version.")
             if self._storage_error:
-                raise BridgeError("storage_unavailable", "Game storage is unavailable or another adapter has it open.")
+                raise BridgeError("storage_unavailable", "The configured game storage folder cannot be used.")
+            if self.config is not None and self._file_lock is None and (self._lock_busy or self._standby):
+                raise BridgeError(
+                    "storage_in_use",
+                    "Another GridMCP adapter holds the game storage and did not hand it over. It is probably an "
+                    "older adapter version or a stuck process from an earlier MCP session: close that session or "
+                    "end its Python process (holder_pid, if given), then try again.",
+                    **self.holder(),
+                )
             if state is None or self.config is None:
                 raise BridgeError("offline", "No game world is available through the configured storage.")
             if not state.fresh:
-                raise BridgeError("stale", "The game interface has stopped advancing its snapshots.")
+                raise BridgeError(
+                    "stale",
+                    "The game sends no new data. The world is probably paused (Esc menu) or still loading; "
+                    "resume it and try again.",
+                )
             if not state.available:
                 raise BridgeError("access_denied", "The world has no ship or station with an enabled interface.")
             if state.client != self.client:
@@ -419,7 +533,45 @@ class Bridge:
         tool = self.tools.get(action)
         if tool is None:
             raise BridgeError("unsupported_action", "This operation is unavailable in this adapter.")
-        state = self._active()
+        with self._call_lock:
+            return self._call(tool, action, arguments)
+
+    def _connect(self):
+        """Return the active state, taking the storage over from another adapter and waiting for pairing."""
+        deadline = time.monotonic() + HANDOVER_SECONDS
+        claimed = False
+        while True:
+            try:
+                return self._active()
+            except BridgeError as error:
+                code = error.payload["code"]
+                message = str(error)
+                with self._lock:
+                    owner, took_over = self._file_lock is not None, self._took_over_at
+                    recently = took_over is not None and time.monotonic() - took_over < 2 * STALE_MS / 1000 + 1
+                transient = (
+                    code == "storage_in_use"
+                    or code == "connecting"
+                    # Right after a handover the game still lists the previous adapter until its contact expires.
+                    or code == "access_denied" and "another adapter" in message and owner and recently
+                )
+                if not transient or time.monotonic() >= deadline or self.config is None:
+                    raise
+                if code == "storage_in_use" and not claimed:
+                    try:
+                        self._claim()
+                    except (OSError, BadRecord):
+                        raise error from None
+                    claimed = True
+            time.sleep(POLL_SECONDS)
+
+    def _call(self, tool, action, arguments):
+        if self.config is not None and not self.owner:
+            try:
+                self._claim()  # A released or waiting adapter asks for the storage again.
+            except (OSError, BadRecord):
+                pass
+        state = self._connect()
         self._reconcile(state, action)
         self._require_current_selection(state)
         selected = state.interface != "0"

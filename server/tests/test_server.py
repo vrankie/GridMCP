@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+import uuid
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -25,6 +26,7 @@ from ship_bridge import (
     Configuration,
     LegacyConfiguration,
     Snapshot,
+    acquire_lock,
     now_ms,
     write_record,
 )
@@ -65,8 +67,13 @@ def state_record(sequence, **updates):
 
 
 class GameFixture:
-    def __init__(self, path, status=None):
+    def __init__(self, path, status=None, contact_timeout=None):
         self.path = path
+        self.session = SESSION
+        # Like the mod: without contact from the paired adapter for this long, start a new unpaired session.
+        self.contact_timeout = contact_timeout
+        self.last_contact = 0
+        self.contact_sequence = 0
         self.status = status or {}
         self._stop = False
         self._accept = True
@@ -98,7 +105,7 @@ class GameFixture:
         state = state_record(
             self.sequence, client=self.client, paired="true" if self.client else "false",
             interface=self.interface, revision=str(self.revision), access="on" if name else "off", data=data,
-            available="true" if self.enabled_interfaces else "false",
+            available="true" if self.enabled_interfaces else "false", session=self.session,
         )
         filename = "state-a.xml" if self.sequence % 2 else "state-b.xml"
         write_record(self.path / filename, state)
@@ -106,9 +113,18 @@ class GameFixture:
     def run(self):
         while not self._stop:
             contact = self.read("contact.xml")
-            if contact is not None and not self.client and contact.get("session") == SESSION:
-                self.contacts.append(contact.attrib)
-                self.client = contact.get("client")
+            if (contact is not None and contact.get("session") == self.session
+                    and (not self.client or contact.get("client") == self.client)
+                    and int(contact.get("sequence")) > self.contact_sequence):
+                if not self.client:
+                    self.contacts.append(contact.attrib)
+                    self.client = contact.get("client")
+                self.contact_sequence = int(contact.get("sequence"))
+                self.last_contact = time.monotonic()
+            if (self.contact_timeout is not None and self.client
+                    and time.monotonic() - self.last_contact > self.contact_timeout):
+                self.session = uuid.uuid4().hex
+                self.client, self.interface, self.contact_sequence = "", "0", 0
             self.publish()
             operation = self.read("request.xml")
             try:
@@ -116,7 +132,8 @@ class GameFixture:
             except OSError:
                 pass
             if operation is not None and (
-                not self.requests or operation.get("id") != self.requests[-1].get("id")
+                not self.requests or (operation.get("client"), operation.get("id"))
+                != (self.requests[-1].get("client"), self.requests[-1].get("id"))
             ):
                 self.requests.append(operation)
                 if self._accept:
@@ -255,6 +272,25 @@ def wait_for(predicate, seconds=2):
     raise AssertionError("timed out waiting for fixture")
 
 
+def process_alive(pid):
+    if os.name == "nt":
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32")
+        handle = kernel32.OpenProcess(0x00100000, False, pid)
+        if not handle:
+            return False
+        try:
+            return kernel32.WaitForSingleObject(handle, 0) != 0
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
 def has_scope(bridge, interface="0"):
     try:
         return bridge.call("get_ship_status", {}).get("interface_id") == interface
@@ -335,6 +371,9 @@ class FileTransportTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.path = Path(self.temp.name)
+        handover = patch("ship_bridge.HANDOVER_SECONDS", 4.0)
+        handover.start()
+        self.addCleanup(handover.stop)
 
     def bridge(self):
         bridge = Bridge(Configuration(self.path))
@@ -523,6 +562,75 @@ class FileTransportTests(unittest.TestCase):
         write_record(path, state_record(1, paired="true", client="f" * 32, interface="47", access="read_only"))
         with self.assertRaises(BadRecord):
             Snapshot.read(path)
+
+    def test_newer_session_takes_over_from_an_idle_adapter(self):
+        with GameFixture(self.path, contact_timeout=0.5) as game:
+            first = self.bridge()
+            self.connect_and_select(first)
+            old_client = game.client
+            second = self.bridge()
+            wait_for(lambda: second._lock_busy)
+            started = time.monotonic()
+            self.assertEqual(second.call("get_ship_status", {})["status"], "no_selection")
+            self.assertLess(time.monotonic() - started, 3.5)
+            self.assertTrue(second.owner)
+            self.assertFalse(first.owner)
+            self.assertEqual(game.client, second.client)
+            self.assertNotEqual(game.client, old_client)
+            ships = second.call("list_ships", {})
+            self.assertEqual(len(ships["ships"]), 2)
+            # The earlier session gets the ship back as soon as it is used again.
+            self.assertEqual(first.call("get_ship_status", {})["status"], "no_selection")
+            self.assertTrue(first.owner)
+            self.assertFalse(second.owner)
+            self.assertEqual(game.client, first.client)
+
+    def test_adapter_that_keeps_the_storage_is_named(self):
+        fd = acquire_lock(self.path / "adapter.lock")
+        self.addCleanup(os.close, fd)
+        write_record(self.path / "adapter-owner.xml", ET.Element(
+            "owner", version="3", client="c" * 32, time=str(time.time_ns()), pid="4242",
+        ))
+        write_record(self.path / "state-a.xml", state_record(2))
+        bridge = self.bridge()
+        with patch("ship_bridge.HANDOVER_SECONDS", 0.5):
+            with self.assertRaises(BridgeError) as error:
+                bridge.call("list_ships", {})
+        self.assertEqual(error.exception.payload["code"], "storage_in_use")
+        self.assertEqual(error.exception.payload["holder_pid"], 4242)
+        self.assertTrue((self.path / "adapter-claim.xml").exists())
+        self.assertFalse((self.path / "contact.xml").exists())
+
+    def test_adapter_exits_when_its_client_disappears(self):
+        config = self.path / "gridmcp.json"
+        config.write_text(json.dumps({"storage_path": str(self.path)}), encoding="utf-8")
+        # The test keeps the adapter's stdin open, so only the parent check can end it.
+        launcher = (
+            "import subprocess, sys, time\n"
+            "child = subprocess.Popen([sys.executable, '-B', sys.argv[1], '--config', sys.argv[2]],"
+            " stdout=subprocess.DEVNULL)\n"
+            "print(child.pid, flush=True)\n"
+            "time.sleep(60)\n"
+        )
+        parent = subprocess.Popen(
+            [sys.executable, "-c", launcher, str(SERVER), str(config)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        )
+        self.addCleanup(parent.stdin.close)
+        self.addCleanup(parent.stdout.close)
+        child = int(parent.stdout.readline())
+        wait_for(lambda: (self.path / "adapter-owner.xml").exists(), seconds=10)
+        parent.kill()
+        parent.wait()
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and process_alive(child):
+            time.sleep(0.2)
+        alive = process_alive(child)
+        if alive:
+            os.kill(child, 9)
+        self.assertFalse(alive)
+        released = acquire_lock(self.path / "adapter.lock")
+        os.close(released)
 
     def test_snapshot_cannot_be_read_by_another_client(self):
         old_client = "f" * 32

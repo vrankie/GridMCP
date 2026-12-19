@@ -476,6 +476,11 @@ namespace SEShipMcp
             if (tank != null)
                 data["gas_tank"] = Data("capacity_l", tank.Capacity, "filled_fraction", tank.FilledRatio,
                     "stored_l", tank.FilledRatio * tank.Capacity, "stockpile", tank.Stockpile);
+            var vent = terminal as SpaceEngineers.Game.ModAPI.IMyAirVent;
+            if (vent != null)
+                data["air_vent"] = Data("oxygen_level", vent.GetOxygenLevel(), "status", vent.Status.ToString(),
+                    "depressurize", vent.Depressurize, "can_pressurize", vent.CanPressurize,
+                    "pressurization_enabled", vent.PressurizationEnabled);
             var light = terminal as IMyLightingBlock;
             if (light != null)
                 data["light"] = Data("radius_m", light.Radius, "intensity", light.Intensity, "falloff", light.Falloff);

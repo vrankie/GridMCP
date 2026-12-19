@@ -2,7 +2,9 @@
 
 import argparse
 import json
+import os
 import sys
+import threading
 from pathlib import Path
 
 from ship_bridge import Bridge, BridgeError, Configuration, LegacyConfiguration, reject_nonfinite, unique_fields
@@ -10,7 +12,7 @@ from ship_tools import InvalidArguments, TOOLS
 
 
 MCP_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-SERVER_VERSION = "0.4.0"
+SERVER_VERSION = "0.4.1"
 MAX_LINE = 1024 * 1024
 MISSING = object()
 
@@ -135,6 +137,48 @@ class Server:
                 return
 
 
+def parent_watcher():
+    """Return a function that reports whether the MCP client that started this process has exited.
+
+    An MCP client normally closes stdin when it stops, which ends the server. If the client dies without closing
+    the pipe, the adapter would keep the game storage forever; this check catches that case.
+    """
+    parent = os.getppid()
+    if os.name != "nt":
+        return lambda: os.getppid() != parent
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    synchronize, wait_object_0 = 0x00100000, 0
+    # Holding the handle keeps the parent's process ID from being reused while we watch it.
+    handle = kernel32.OpenProcess(synchronize, False, parent)
+    if not handle:
+        return None
+    return lambda: kernel32.WaitForSingleObject(handle, 0) == wait_object_0
+
+
+def watch_parent(bridge, interval=2.0):
+    try:
+        exited = parent_watcher()
+    except (OSError, AttributeError):
+        return
+    if exited is None:
+        return
+
+    def run():
+        while not exited():
+            threading.Event().wait(interval)
+        bridge.close()
+        os._exit(0)
+
+    threading.Thread(target=run, name="parent-watch", daemon=True).start()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Run the local SE Ship MCP server on stdio.")
     parser.add_argument("--config", type=Path, help="trusted local configuration JSON file")
@@ -148,6 +192,7 @@ def main(argv=None):
         print("SE Ship MCP could not load its local configuration.", file=sys.stderr)
         return 2
     bridge = Bridge(config)
+    watch_parent(bridge)
     try:
         Server(bridge).serve(sys.stdin.buffer, sys.stdout.buffer)
     except (BrokenPipeError, KeyboardInterrupt):
