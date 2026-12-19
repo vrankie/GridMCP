@@ -12,7 +12,7 @@ from ship_tools import InvalidArguments, TOOLS
 
 
 MCP_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-SERVER_VERSION = "0.4.1"
+SERVER_VERSION = "0.4.2"
 MAX_LINE = 1024 * 1024
 MISSING = object()
 

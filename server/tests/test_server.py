@@ -17,6 +17,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from serve import Server
+from ship_tools import TOOLS, InvalidArguments
 from ship_bridge import (
     MAX_INPUT,
     MAX_OUTPUT,
@@ -346,6 +347,24 @@ class McpTests(unittest.TestCase):
         self.assertEqual(payload(not_a_ship_id)["code"], "invalid_arguments")
         unknown = self.server.handle(call("raw_action"))
         self.assertEqual(unknown["error"]["code"], -32602)
+
+    def test_approval_hints(self):
+        hints = {name: tool.definition(name)["annotations"] for name, tool in TOOLS.items()}
+        self.assertTrue(hints["list_blocks"]["readOnlyHint"])
+        for name in ("select_ship", "queue_components"):
+            self.assertEqual((hints[name]["readOnlyHint"], hints[name]["destructiveHint"]), (False, False))
+        for name in ("set_property", "apply_action", "write_program", "write_custom_data", "run_program"):
+            self.assertEqual((hints[name]["readOnlyHint"], hints[name]["destructiveHint"]), (False, True))
+
+    def test_action_ids_from_the_game_are_accepted(self):
+        tool = TOOLS["apply_action"]
+        for action in ("OnOff_On", r"Textures\Models\Emotes\Neutral.dds", "Emote Happy", "x" * 64):
+            with self.subTest(action=action):
+                tool.validate({"block_ids": ["12"], "action": action, "selection_revision": 1})
+        for action in ("", " Open", "Open ", "x" * 65, "Open\nClose"):
+            with self.subTest(action=action):
+                with self.assertRaises(InvalidArguments):
+                    tool.validate({"block_ids": ["12"], "action": action, "selection_revision": 1})
 
     def test_line_breaks_only_in_text_fields(self):
         self.initialize()

@@ -57,6 +57,15 @@ command = 'C:\Path\To\python.exe'
 args = ['-B', 'C:\Games\GridMCP-adapter\serve.py', '--config', 'C:\Games\GridMCP-adapter\gridmcp.json']
 ```
 
+Codex asks before each call that can change your ship. Reads, `select_ship` and `queue_components` run without asking. To stop the questions for a tool you trust, choose to always allow it when Codex asks, or add it to the configuration:
+
+```toml
+[mcp_servers.se_ship.tools.set_property]
+approval_mode = "approve"
+```
+
+`approve` runs the tool without asking, also for irreversible actions such as detonating warheads through `apply_action` or a script. Keep `apply_action` and `run_program` on asking if you are not sure.
+
 ### Optional skill
 
 The [se-ship skill](skills/se-ship/SKILL.md) teaches the agent how to work with your ships. Copy it to `.claude/skills/se-ship/SKILL.md` for Claude Code or `.agents/skills/se-ship/SKILL.md` for Codex.

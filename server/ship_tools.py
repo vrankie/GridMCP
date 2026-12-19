@@ -19,6 +19,9 @@ PAGE_SIZE = {"type": "integer", "minimum": 1, "maximum": 100, "default": 50}
 REVISION = {"type": "integer", "minimum": 1, "maximum": 2**53 - 1}
 BOOL = {"type": "boolean"}
 CONTROL = {"type": "string", "pattern": r"^[A-Za-z0-9_.-]{1,64}$"}
+# Terminal action IDs come from the game and mods, such as the Emotion Controller's
+# 'Textures\Models\Emotes\Neutral.dds'. The game checks that the block has the action.
+ACTION = {"type": "string", "pattern": r"^\S(?:.{0,62}\S)?$"}
 TARGETS = {"type": "array", "items": ENTITY, "minItems": 1, "maxItems": 10, "uniqueItems": True}
 # Multi-line text: scripts, custom data, LCD text and arguments may contain line breaks and tabs.
 CODE = {"type": "string", "minLength": 0, "maxLength": 100_000, "multiline": True}
@@ -36,8 +39,13 @@ class Tool:
 
     def definition(self, name):
         annotations = {"readOnlyHint": not self.mutates_ship and name != "select_ship", "openWorldHint": False}
-        if name == "select_ship":
+        # Clients such as Codex ask for approval unless a tool is read-only or explicitly not destructive.
+        # Selecting a ship and adding to an assembler queue only add state; the other changes can overwrite
+        # scripts or settings or trigger irreversible actions.
+        if name in ("select_ship", "queue_components"):
             annotations["destructiveHint"] = False
+        elif self.mutates_ship:
+            annotations["destructiveHint"] = True
         return {
             "name": name,
             "description": self.description,
@@ -165,7 +173,7 @@ TOOLS = {
     "apply_action": Tool(
         "Apply a terminal action (an ID from get_block_controls, for example 'OnOff_On', 'Open', 'TriggerNow' "
         "or 'Run') to one to ten blocks. Returns a command ID and whether the game applied it to each block.",
-        {"block_ids": TARGETS, "action": CONTROL, "selection_revision": REVISION},
+        {"block_ids": TARGETS, "action": ACTION, "selection_revision": REVISION},
         ("block_ids", "action", "selection_revision"), mutates_ship=True,
     ),
     "read_program": Tool(
