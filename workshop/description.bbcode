@@ -1,55 +1,62 @@
 [h1]GridMCP – AI companion interface for your ships and stations[/h1]
 
-Let an AI agent on your own PC (for example Claude Code or Codex) work your ship's terminal for you. GridMCP adds the [b]Ship Companion Interface[/b], a block that gives the agent the same control over a ship or station as the terminal and a programmable block: it can check the state of your ship, change block settings, trigger actions, and write and run in-game scripts. Everything stays on your computer: no network connection, no server, no account.
+Let an AI agent on your own PC (for example Claude Code or Codex) work your ship's terminal for you. GridMCP adds the [b]Ship Companion Interface[/b], a block that gives the agent the same control over a ship or station as the terminal and a programmable block. Ask in plain language: the agent checks your ship, changes block settings, triggers actions, and writes and runs in-game scripts for you. The mod and the adapter talk only on your own computer: no server, no account.
 
 [h2]What you can ask[/h2]
 [list]
 [*] "Which blocks are damaged, and which are still under construction?"
 [*] "Open the hangar doors and set the thrusters on the docking arm to 30 % override."
 [*] "Write a script that closes all airlock doors when pressure drops, and start it."
-[*] "Add 20 steel plates to the assembler queue and check whether production starts."
+[*] "Show the main assembler's queue and add 20 steel plates."
 [/list]
+[b]Updating from v0.1.0?[/b] Download the new adapter too; the v0.2.0 features need it. See the change notes for what's new.
 
 [h2]The block[/h2]
 [list]
-[*] Large and small grid versions: an airtight full cube that mounts on every face.
+[*] Large and small grid versions: an airtight full cube that mounts on every face, with paintable armour panels.
 [*] Aim at the screen in the front bay and press [b]K[/b] to open its control panel.
-[*] The [b]On/Off[/b] switch is your access control. On: the agent may use this grid. Off: the grid disappears from the agent's list.
-[*] Paintable armour panels; the screen and status lights follow the block's working state.
+[*] The [b]On/Off[/b] switch is your access control. On: the agent may use this grid. Off: the grid disappears from the agent's list and further calls stop.
+[*] The screen and status lights follow the block's working state.
 [/list]
 
 [h2]What the agent can do[/h2]
 [list]
-[*] List the ships and stations that have an interface switched On, and switch between them.
+[*] List the ships and stations with an interface switched On, and switch between them.
 [*] Read the ship status: block counts, damaged and unfinished blocks, batteries, motion and gravity.
 [*] Browse blocks and inspect a block, its inventory and assembler queues.
-[*] Read and set terminal properties (on/off, ranges, overrides, colours, LCD text …) and apply terminal actions (open doors, trigger timers, lock connectors …).
-[*] Write a script into a programmable block, set its custom data and run it with an argument. The agent sees whether it compiled and the script's Echo output; compiler messages appear in the in-game editor.
+[*] Read and set terminal properties and apply terminal actions on its own grid, subgrids on rotors, hinges and pistons, and grids docked through connectors.
+[*] Write, compile and run programmable block scripts. The agent learns whether a script compiled and sees its Echo output; compiler messages only appear in the in-game editor.
 [*] Add supported component recipes to an assembler queue.
 [/list]
-Like a programmable block, the interface reaches its own grid, subgrids on rotors, hinges and pistons, and grids docked through connectors. Every action runs in the game and reports what the game actually observed. Cargo transfers are not available yet.
+Every action runs in the game and reports what the game actually observed. Moving cargo between containers is not available yet: it is being validated in Survival first.
+
+[h2]Read this before you switch an interface On[/h2]
+[list]
+[*] The agent can do [b]everything you can do in the terminal[/b], including irreversible actions such as arming and detonating warheads or running a self-destruct script. The mod does not block them. Only switch an interface On on grids you are happy for the agent to control, and use your MCP client's approval prompts for actions that change the ship.
+[*] Ship data the agent reads, such as block names, custom data and LCD text, is sent to the agent's model. Switch an interface Off to withdraw that grid at any time.
+[*] The mod's script runs only in offline singleplayer and writes only to its own storage folder.
+[/list]
 
 [h2]Requirements[/h2]
 [list]
 [*] Space Engineers 1 on Windows, [b]offline singleplayer[/b]. In multiplayer and on dedicated servers the interface stays offline.
-[*] [i]In-game scripts[/i] enabled in the world settings, if you want the agent to write scripts.
-[*] The free GridMCP adapter (needs Python 3.10 or later): [url=https://github.com/vrankie/GridMCP/releases/latest]download it on GitHub[/url]
+[*] [i]In-game scripts[/i] enabled in the world settings, if you want the agent to write and run scripts.
+[*] The free GridMCP adapter (Python 3.10 or later): [url=https://github.com/vrankie/GridMCP/releases/latest]download it on GitHub[/url]
 [*] An MCP client such as Claude Code or Codex.
 [/list]
 
 [h2]Getting started[/h2]
 [olist]
 [*] Subscribe, add GridMCP to an offline world and load it.
-[*] Build a [b]Ship Companion Interface[/b] on each ship or station the agent may use and switch it [b]On[/b].
-[*] Download and unpack the adapter, and follow its README to connect your MCP client. Its storage folder is [i]%APPDATA%\SpaceEngineers\Storage\3858456865.sbm_SEShipMcp[/i].
-[*] Ask your agent to list your ships.
+[*] Build a [b]Ship Companion Interface[/b] on each ship or station the agent may use, and switch it [b]On[/b].
+[*] Download and unpack the adapter and follow its README to connect your MCP client. Point it at the storage folder [i]%APPDATA%\SpaceEngineers\Storage\3858456865.sbm_SEShipMcp[/i] (it appears after you load a world with the mod).
+[*] Ask your agent to list your ships, pick one and start asking.
 [/olist]
 
 [h2]Good to know[/h2]
 [list]
 [*] One grid can carry several interfaces; it is listed once and stays available while any of them is On.
-[*] Ship data the agent reads, such as block names and LCD text, is sent to the agent's model. Switch an interface Off to withdraw that grid at any time.
-[*] The mod contains a script that runs only in offline singleplayer and writes only to its own storage folder.
+[*] Construction stages reuse the vanilla battery's, so the block looks like a battery while it is being welded.
 [/list]
 
 Questions, bugs or ideas: [url=https://github.com/vrankie/GridMCP/issues]GitHub issues[/url]. Source code: [url=https://github.com/vrankie/GridMCP]github.com/vrankie/GridMCP[/url] (GPL-3.0).
