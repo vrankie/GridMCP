@@ -54,6 +54,6 @@ Every action runs in the game and reports what the game actually observed. Cargo
 
 ## Help and source
 
-Found a bug or have an idea? Open an [issue](https://github.com/vrankie/GridMCP/issues). Want to build the mod yourself? See the [developer documentation](docs/ontwikkeling.md).
+What changed in each version is in the [changelog](CHANGELOG.md). Found a bug or have an idea? Open an [issue](https://github.com/vrankie/GridMCP/issues). Want to build the mod yourself? See the [developer documentation](docs/ontwikkeling.md).
 
 Licensed under the [GNU General Public License v3.0](LICENSE). This is an unofficial, non-commercial fan project for [Space Engineers](https://store.steampowered.com/app/244850/Space_Engineers/); it is not affiliated with or endorsed by Keen Software House.
