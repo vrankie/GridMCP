@@ -382,6 +382,11 @@ namespace SEShipMcp
             program.ProgramData = text;
             program.Recompile();
             bool written = program.ProgramData == text;
+            if (text.Trim().Length == 0)
+                return Data("status", written ? "completed" : "unknown", "block_id", order.Target.Id, "field", order.Field,
+                    "length", text.Length, "cleared", true, "compiled", false, "scripts_enabled", ScriptsEnabled(),
+                    "running", program.IsRunning, "detailed_info", LongText(program.DetailedInfo, OutputLimit),
+                    "note", "The script was cleared. The block has no script to run until you write a new one.");
             bool compiled = !program.HasCompileErrors;
             return Data("status", written ? "completed" : "unknown", "block_id", order.Target.Id, "field", order.Field,
                 "length", text.Length, "compiled", compiled, "scripts_enabled", ScriptsEnabled(),
@@ -537,6 +542,14 @@ namespace SEShipMcp
                 case "Color": property.As<Color>().SetValue(block, (Color)value); break;
                 case "StringBuilder": property.As<StringBuilder>().SetValue(block, new StringBuilder((string)value)); break;
             }
+        }
+
+        private static float TerminalFloat(IMyTerminalBlock block, string id, float fallback)
+        {
+            var property = block.GetProperty(id);
+            if (property == null || property.TypeName != "Single")
+                return fallback;
+            return property.As<float>().GetValue(block);
         }
 
         private static object ReadValue(ITerminalProperty property, IMyTerminalBlock block, string type)

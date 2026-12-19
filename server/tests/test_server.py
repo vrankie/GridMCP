@@ -26,6 +26,7 @@ from ship_bridge import (
     BridgeError,
     Configuration,
     LegacyConfiguration,
+    ADAPTER_VERSION,
     Snapshot,
     acquire_lock,
     now_ms,
@@ -348,6 +349,10 @@ class McpTests(unittest.TestCase):
         unknown = self.server.handle(call("raw_action"))
         self.assertEqual(unknown["error"]["code"], -32602)
 
+    def test_status_reports_the_adapter_version(self):
+        self.assertRegex(ADAPTER_VERSION, r"^\d+\.\d+\.\d+$")
+        self.assertEqual(self.server.handle(INITIALIZE)["result"]["serverInfo"]["version"], ADAPTER_VERSION)
+
     def test_approval_hints(self):
         hints = {name: tool.definition(name)["annotations"] for name, tool in TOOLS.items()}
         self.assertTrue(hints["list_blocks"]["readOnlyHint"])
@@ -590,7 +595,8 @@ class FileTransportTests(unittest.TestCase):
             second = self.bridge()
             wait_for(lambda: second._lock_busy)
             started = time.monotonic()
-            self.assertEqual(second.call("get_ship_status", {})["status"], "no_selection")
+            status = second.call("get_ship_status", {})
+            self.assertEqual((status["status"], status["adapter_version"]), ("no_selection", ADAPTER_VERSION))
             self.assertLess(time.monotonic() - started, 3.5)
             self.assertTrue(second.owner)
             self.assertFalse(first.owner)

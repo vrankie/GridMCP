@@ -7,7 +7,13 @@ GridMCP has two parts: the **mod** on the [Steam Workshop](https://steamcommunit
 In the source code, not yet in the Workshop mod.
 
 - `get_block` reports an air vent's room oxygen level (0 to 1), its status, whether it is set to depressurize and whether the room can be pressurized.
+- `get_block` reports a light's radius, intensity and falloff as the terminal shows them; falloff read 0 before.
+- Writing an empty script with `write_program` reports `cleared` instead of claiming that the script compiled.
 - The Ship Companion Interface costs more to build. Large grid: 8 computers and 2 superconductors; small grid: 4 computers and 1 superconductor. Large steel tubes are no longer needed.
+
+## Unreleased (adapter 0.4.3)
+
+- `get_ship_status` reports `adapter_version`, so an agent can tell which adapter it talks to.
 
 ## v0.2.2 – 2026-12-19 (adapter 0.4.2)
 

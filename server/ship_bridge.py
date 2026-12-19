@@ -17,6 +17,7 @@ from ship_tools import ENTITY, EXPERIMENTAL_TOOLS, TOOLS, InvalidArguments, vali
 
 
 VERSION = "3"
+ADAPTER_VERSION = "0.4.3"
 MAX_INPUT = 16 * 1024
 # Long text (scripts, custom data) travels in parts that each fit a request record after XML escaping.
 CHUNK_BYTES = 12_000
@@ -579,7 +580,7 @@ class Bridge:
             return {
                 **(state.data if selected else {}),
                 "status": "online" if selected else "no_selection",
-                "interface_id": state.interface, "access": state.access,
+                "interface_id": state.interface, "access": state.access, "adapter_version": ADAPTER_VERSION,
                 "selection_revision": state.revision, "sample_tick": state.tick,
                 "sample_age_ms": max(state.age_ms, 0),
             }

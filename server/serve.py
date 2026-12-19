@@ -7,12 +7,12 @@ import sys
 import threading
 from pathlib import Path
 
-from ship_bridge import Bridge, BridgeError, Configuration, LegacyConfiguration, reject_nonfinite, unique_fields
+from ship_bridge import ADAPTER_VERSION, Bridge, BridgeError, Configuration, LegacyConfiguration, reject_nonfinite, unique_fields
 from ship_tools import InvalidArguments, TOOLS
 
 
 MCP_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-SERVER_VERSION = "0.4.2"
+SERVER_VERSION = ADAPTER_VERSION
 MAX_LINE = 1024 * 1024
 MISSING = object()
 

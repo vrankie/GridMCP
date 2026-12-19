@@ -483,7 +483,10 @@ namespace SEShipMcp
                     "pressurization_enabled", vent.PressurizationEnabled);
             var light = terminal as IMyLightingBlock;
             if (light != null)
-                data["light"] = Data("radius_m", light.Radius, "intensity", light.Intensity, "falloff", light.Falloff);
+                // Same values as the terminal sliders (get_block_controls); the API's Falloff field differs from them.
+                data["light"] = Data("radius_m", TerminalFloat(light, "Radius", light.Radius),
+                    "intensity", TerminalFloat(light, "Intensity", light.Intensity),
+                    "falloff", TerminalFloat(light, "Falloff", light.Falloff));
             var assembler = terminal as IMyAssembler;
             if (assembler != null)
                 data["assembler"] = Data("mode", assembler.Mode.ToString(), "producing", assembler.IsProducing,
